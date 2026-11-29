@@ -273,6 +273,9 @@ function(anyapi_version_resource target product)
   elseif(target STREQUAL "AnyMapBundle")
     set(ANYAPI_VERSION_COMMA "1,0,4,0")
     set(ANYAPI_VERSION_TEXT "1.0.4")
+  elseif(target STREQUAL "AnyAeronauticsBundle")
+    set(ANYAPI_VERSION_COMMA "0,2,0,0")
+    set(ANYAPI_VERSION_TEXT "0.2.0")
   elseif(target STREQUAL "AnyVehicleOverhaulBundle")
     set(ANYAPI_VERSION_COMMA "2,1,1,0")
     set(ANYAPI_VERSION_TEXT "2.1.1")
@@ -730,6 +733,8 @@ endfunction()
 anyapi_bundle(AnyVehicleOverhaulBundle AnyVehicleOverhaul bundles/anyvehicleoverhaul_bundle.cpp
   bundles/part_anyengineparts.cpp turbo_mod.cpp rotary_mod.cpp dyno_mod.cpp bundles/part_enginesound.cpp bundles/part_gpspart.cpp
   bundles/part_anymoto.cpp bundles/part_anycvt.cpp bundles/part_avowheels.cpp)
+# AnyAeronautics (2026-11-29): the thrust nozzles and the Trailing Link Gear (was the AvoGear.dll test build).
+anyapi_bundle(AnyAeronauticsBundle AnyAeronautics bundles/anyaeronautics_bundle.cpp bundles/part_anyaeronautics.cpp bundles/part_avogear.cpp)
 anyapi_bundle(AnyHelpersBundle AnyHelpers bundles/anyhelpers_bundle.cpp bundles/part_anyhelpers.cpp
   bundles/part_anymirror.cpp bundles/part_anybalance.cpp bundles/part_mccode.cpp)
 target_link_libraries(AnyHelpersBundle PRIVATE gdiplus user32)
