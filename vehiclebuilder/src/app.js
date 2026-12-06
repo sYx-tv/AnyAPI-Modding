@@ -24,7 +24,7 @@ const CAT_DOT = { engine: '#c0563a', torque: '#8f7a4a', wheel: '#59616b', mechan
 const S = {
   catalog: new Catalog(), meshes: null, palette: [], view: null,
   cr: null, vi: 0, sel: new Set(), selNodes: [], selLink: null, hoverComp: null,
-  tool: 'select', stamp: null, stampRot: I3, placeExt: [0, 0, 0],
+  tool: 'select', workY: null, stamp: null, stampRot: I3, placeExt: [0, 0, 0],
   mirror: { on: false, axis: 0, plane2: 0 },
   history: [], hIndex: -1, dirty: false, docName: 'my_build', savedName: null,
   settings: {}, favorites: new Set(), recent: [], checks: [],
@@ -207,8 +207,10 @@ function floorToBuild() {
   const grow = (p) => { lo = Math.min(lo, p[1]); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[2]); z1 = Math.max(z1, p[2]); };
   for (const n of v.nodes) grow(n.pos);
   for (const c of S.cr.parts(v)) { const p = c.pos || [0, 0, 0]; grow([p[0], p[1] - 3, p[2]]); }
-  if (lo === Infinity) S.view.setFloor(0);
-  else S.view.setFloor(Math.min(0, Math.floor(lo)), (x0 + x1) / 2, (z0 + z1) / 2);
+  const cx = lo === Infinity ? 0 : (x0 + x1) / 2, cz = lo === Infinity ? 0 : (z0 + z1) / 2;
+  if (S.workY != null && S.tool !== 'select') S.view.setFloor(S.workY, cx, cz);
+  else if (lo === Infinity) S.view.setFloor(0);
+  else S.view.setFloor(Math.min(0, Math.floor(lo)), cx, cz);
 }
 
 let checkTimer = 0;
@@ -326,6 +328,12 @@ function renderToolOptions() {
   box.innerHTML = '';
   const seg = (items, cur, set) => h('div', { class: 'seg' }, items.map(([k, label]) => h('button', { class: cur === k ? 'on' : '', onclick: () => { set(k); renderToolOptions(); updateHint(); } }, label)));
   const colorPick = (cur, set, label = 'Colour') => h('div', { class: 'opt' }, label, h('span', { class: 'swatch on', style: { background: palCss(cur) }, title: 'Pick colour', onclick: (e) => paletteMenu(e.clientX, e.clientY, (i) => { set(i); renderToolOptions(); }) }));
+  const heightOpt = () => h('div', { class: 'opt', title: 'Height of the build grid (PgUp / PgDn, G = ground)' }, 'Build height',
+    h('button', { class: 'btn', style: { height: '26px', padding: '0 8px' }, onclick: () => setWorkY((S.workY ?? Math.round(S.view.floorY + 0.5)) - 1) }, '−'),
+    h('b', { style: { minWidth: '54px', textAlign: 'center', color: 'var(--text)' } }, S.workY == null ? 'ground' : (S.workY * GRID).toFixed(2) + ' m'),
+    h('button', { class: 'btn', style: { height: '26px', padding: '0 8px' }, onclick: () => setWorkY((S.workY ?? Math.round(S.view.floorY + 0.5)) + 1) }, '+'),
+    S.workY != null ? h('button', { class: 'btn', style: { height: '26px' }, onclick: () => setWorkY(null) }, 'Ground') : null);
+  if (S.tool === 'strut' || S.tool === 'place') queueMicrotask(() => box.append(heightOpt()));
   if (S.tool === 'place' && S.stamp) {
     const p0 = S.stamp.parts[0]; const d = S.catalog.get(p0.did);
     box.append(h('div', { class: 'opt' }, h('b', { style: { color: 'var(--text)' } }, S.stamp.parts.length > 1 ? `${S.stamp.parts.length} parts` : d ? d.name : p0.did)));
@@ -371,8 +379,8 @@ function paletteMenu(x, y, onPick) {
 
 const HINTS = {
   select: '<b>Click</b> select · <b>Shift</b> add · <b>Drag</b> box select · <kbd>←↑→↓</kbd><kbd>PgUp</kbd><kbd>PgDn</kbd> move · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate',
-  place: '<b>Click</b> place · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>R</kbd> tip · <kbd>T</kbd> roll · <kbd>[</kbd><kbd>]</kbd> length · <b>Right-click</b> part to delete · <kbd>Esc</kbd> stop',
-  strut: '<b>Click</b> to start, <b>click</b> again to add a strut · <kbd>Esc</kbd> / <b>right-click</b> ends the chain · <kbd>Ctrl</kbd>+<b>click</b> a strut or corner to delete',
+  place: '<b>Click</b> place · <kbd>Q</kbd><kbd>E</kbd> turn · <kbd>R</kbd> tip · <kbd>T</kbd> roll · <kbd>[</kbd><kbd>]</kbd> length · <kbd>PgUp</kbd><kbd>PgDn</kbd> build height · <b>Right-click</b> part to delete',
+  strut: '<b>Click</b> to start, <b>click</b> again to add a strut · hold <kbd>Shift</kbd> to go up / down · <kbd>PgUp</kbd><kbd>PgDn</kbd> build height (<kbd>G</kbd> ground) · <kbd>Esc</kbd> ends the chain · <kbd>Ctrl</kbd>+<b>click</b> deletes',
   plate: '<b>Click corners</b> in order, click the first again (or <kbd>Enter</kbd>) to close · missing struts are added · <b>Right-click</b> a plate to delete',
   link: '<b>Click</b> a connection dot, <b>click</b> empty spots for bends, then <b>click</b> the other end · <b>Click</b> a pipe/wire to select · <kbd>Del</kbd> delete',
   paint: '<b>Click</b> part, strut or plate to paint · <kbd>Shift</kbd>+<b>click</b> paints only that spot of a part · <kbd>Alt</kbd>+<b>click</b> picks a colour',
@@ -437,9 +445,13 @@ function onHover(e) {
     S.pendingPlace = { placed, ok };
   } else if (S.tool === 'strut') {
     V.clearOverlay('preview');
-    const p = strutPoint(hit);
+    const p = strutPoint(hit, e);
     if (!p) return;
     V.addOverlayCells([p], 0xffd34d, 'preview', 0.5);
+    // drop line to the floor so the height reads clearly in empty space
+    const fy = Math.round(V.floorY + 0.5);
+    if (p[1] > fy) { V.addOverlayLine([cellV(p), cellV([p[0], fy, p[2]])], 0x8899aa, 'preview', true); V.addOverlayCells([[p[0], fy, p[2]]], 0x8899aa, 'preview', 0.15); }
+    $('#stCell').textContent = 'Corner ' + p.join(', ') + (strutState.start ? '  ·  length ' + (Math.hypot(...sub(p, strutState.start)) * GRID).toFixed(2) + ' m' : '');
     if (strutState.start) {
       if (S.strutMode === 'line') V.addOverlayLine([cellV(strutState.start), cellV(p)], 0xffd34d, 'preview');
       else for (const [a, b] of strutShapeEdges(strutState.start, p)) V.addOverlayLine([cellV(a), cellV(b)], 0xffd34d, 'preview');
@@ -505,7 +517,7 @@ function onDown(e) {
     placeStamp(S.pendingPlace.placed);
   } else if (S.tool === 'strut') {
     if (e.ctrlKey) return deleteFrameAt(hit);
-    const p = strutPoint(hit);
+    const p = strutPoint(hit, e);
     if (!p) return;
     if (!strutState.start) { strutState.start = p; return; }
     if (eq(p, strutState.start)) return;
@@ -626,11 +638,42 @@ function mirrorAlias(a) { return a.replace(/Left/g, '\u0001').replace(/Right/g, 
 function mirrorCell(c) { const r = [...c]; r[S.mirror.axis] = S.mirror.plane2 - c[S.mirror.axis]; return r; }
 
 // ---------------------------------------------------------------- struts
-function strutPoint(hit) {
-  if (!hit) return null;
-  if (hit.nodeId) { const n = vehicle().nodes.find((x) => x.id === hit.nodeId); if (n) return [...n.pos]; }
-  if (hit.frame) return hit.cell; // on a strut: put the corner there
-  return placeAnchor(hit);
+// where the next strut corner goes: snaps to corners, struts and part faces; in empty space it stays
+// level with the chain's start (or the build height), and with Shift it goes up/down instead
+function strutPoint(hit, e) {
+  const start = strutState.start;
+  const nodePos = hit && hit.nodeId && (vehicle().nodes.find((x) => x.id === hit.nodeId) || {}).pos;
+  if (nodePos) return [...nodePos];
+  if (start && e && e.shiftKey) { const c = planeCell(e, 'vertical', start); return c && [start[0], c[1], start[2]]; } // straight up / down
+  if (hit && hit.frame) return hit.cell; // on a strut: put the corner there
+  if (hit && !hit.floor) return placeAnchor(hit);
+  const y = start ? start[1] : (S.workY ?? (hit ? hit.cell[1] + 1 : 0));
+  return planeCell(e, 'level', [0, y, 0]) || (hit ? placeAnchor(hit) : null);
+}
+// grid cell where the mouse ray meets a level plane at through[1], or the upright plane through
+// `through` that faces the camera most
+function planeCell(e, kind, through) {
+  if (!e) return null;
+  const ray = S.view.ray(e.clientX, e.clientY).ray;
+  let plane;
+  if (kind === 'level') plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -through[1] * GRID);
+  else {
+    const d = ray.direction;
+    const n = Math.abs(d.x) > Math.abs(d.z) ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, cellV(through));
+  }
+  const hitP = ray.intersectPlane(plane, new THREE.Vector3());
+  if (!hitP || hitP.distanceTo(ray.origin) > 60) return null;
+  const c = [Math.round(hitP.x / GRID), Math.round(hitP.y / GRID), Math.round(hitP.z / GRID)];
+  if (kind === 'level') c[1] = through[1];
+  else if (Math.abs(ray.direction.x) > Math.abs(ray.direction.z)) c[0] = through[0]; else c[2] = through[2];
+  return c;
+}
+function setWorkY(y) {
+  S.workY = y;
+  refreshAll();
+  status(y == null ? 'Build height: ground' : 'Build height: ' + y + ' (' + (y * GRID).toFixed(2) + ' m)');
+  renderToolOptions(); hoverAgain();
 }
 function strutShapeEdges(a, b) {
   const d = sub(b, a);
@@ -1159,8 +1202,8 @@ function helpDialog() {
   const k = (keys, what) => [h('div', null, ...keys.map((x) => h('kbd', null, x))), h('div', null, what)];
   modal({ title: 'Keys and mouse', body: h('div', { class: 'keys' },
     h('h5', null, 'Camera'), k(['Right-drag'], 'Orbit (or Alt + left-drag)'), k(['Middle-drag'], 'Pan (or Shift + right-drag)'), k(['Wheel'], 'Zoom to the cursor'), k(['W', 'A', 'S', 'D'], 'Move the camera, Space / C up and down'), k(['1', '3', '7', '5'], 'Front, side, top, 3/4 view'), k(['Home'], 'Frame the whole build'), k(['F'], 'Frame the selection'),
-    h('h5', null, 'Tools'), k(['V'], 'Select and move'), k(['B'], 'Place parts'), k(['N'], 'Struts'), k(['P'], 'Plates'), k(['L'], 'Pipes, wires, belts, linkages'), k(['K'], 'Paint'), k(['M'], 'Mirror mode on / off'), k(['Ctrl', 'F'], 'Search parts'),
-    h('h5', null, 'Placing'), k(['Q', 'E'], 'Turn left / right'), k(['R'], 'Tip forward'), k(['T'], 'Roll'), k(['[', ']'], 'Shorter / longer (stretchy parts)'), k(['Right-click'], 'Delete the part under the cursor'), k(['Esc'], 'Back to select'),
+    h('h5', null, 'Tools'), k(['V'], 'Select and move'), k(['B'], 'Place parts'), k(['N'], 'Struts (hold Shift to draw up / down)'), k(['P'], 'Plates'), k(['L'], 'Pipes, wires, belts, linkages'), k(['K'], 'Paint'), k(['M'], 'Mirror mode on / off'), k(['Ctrl', 'F'], 'Search parts'),
+    h('h5', null, 'Placing'), k(['Q', 'E'], 'Turn left / right'), k(['R'], 'Tip forward'), k(['T'], 'Roll'), k(['[', ']'], 'Shorter / longer (stretchy parts)'), k(['Right-click'], 'Delete the part under the cursor'), k(['PgUp', 'PgDn'], 'Raise / lower the build height (Shift = 5 at a time), G = back to ground'), k(['Esc'], 'Back to select'),
     h('h5', null, 'Selection'), k(['Click'], 'Select, Shift adds, Ctrl toggles'), k(['Drag'], 'Box select'), k(['←', '↑', '→', '↓'], 'Move along the floor'), k(['PgUp', 'PgDn'], 'Move up / down'), k(['Q', 'E', 'R', 'T'], 'Turn'), k(['Del'], 'Delete'), k(['Ctrl', 'C'], 'Copy'), k(['Ctrl', 'V'], 'Paste (click to drop)'), k(['Ctrl', 'D'], 'Duplicate'), k(['Ctrl', 'A'], 'Select all parts'),
     h('h5', null, 'File'), k(['Ctrl', 'N'], 'New'), k(['Ctrl', 'O'], 'Open'), k(['Ctrl', 'S'], 'Save'), k(['Ctrl', 'Shift', 'S'], 'Save as'), k(['Ctrl', 'Z'], 'Undo'), k(['Ctrl', 'Y'], 'Redo')) });
 }
@@ -1205,7 +1248,8 @@ function bindUI() {
   for (const t of $$('.tab')) t.addEventListener('click', () => switchTab(t.dataset.tab));
   api.listCreations().then((l) => { creationNames = new Set((l || []).map((x) => x.name)); });
   const held = new Set();
-  window.addEventListener('keyup', (e) => held.delete(e.code));
+  window.addEventListener('keyup', (e) => { held.delete(e.code); if (e.key === 'Shift' && lastMove) { lastMove.shiftKey = false; hoverAgain(); } });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Shift' && lastMove && !e.repeat) { lastMove.shiftKey = true; hoverAgain(); } });
   window.addEventListener('keydown', (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
     if (e.key === 'Escape') {
@@ -1254,7 +1298,14 @@ function bindUI() {
     }
     const arrows = { arrowup: [0, 1], arrowdown: [0, -1], arrowleft: [-1, 0], arrowright: [1, 0] };
     if (arrows[k] && S.sel.size) { e.preventDefault(); moveSelection(cameraAxisDelta(...arrows[k])); return; }
-    if ((e.key === 'PageUp' || e.key === 'PageDown') && S.sel.size) { e.preventDefault(); moveSelection([0, e.key === 'PageUp' ? 1 : -1, 0]); }
+    if ((e.key === 'PageUp' || e.key === 'PageDown') && S.sel.size && S.tool === 'select') { e.preventDefault(); moveSelection([0, e.key === 'PageUp' ? 1 : -1, 0]); return; }
+    if ((e.key === 'PageUp' || e.key === 'PageDown') && S.tool !== 'select') {
+      e.preventDefault();
+      const cur = S.workY ?? Math.round(S.view.floorY + 0.5);
+      setWorkY(cur + (e.key === 'PageUp' ? 1 : -1) * (e.shiftKey ? 5 : 1));
+      return;
+    }
+    if (k === 'g' && S.tool !== 'select') { setWorkY(null); return; }
   });
 }
 const inv = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
