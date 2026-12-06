@@ -45,9 +45,13 @@ async function boot() {
   const stockText = await api.readRomText('data/vehicle_component_definitions.json');
   S.catalog.addAll(JSON.parse(stockText).definitions, 'Anymaker');
   let modCount = 0;
+  S.items = new Map();
+  const addItems = (list) => { for (const it of list || []) if (it && it.id && it.mesh_file) S.items.set(it.id, it); };
+  try { addItems(JSON.parse(await api.readRomText('data/inventory_definitions.json')).definitions); } catch (e) { console.warn('items', e); }
   for (const m of await api.listModDefs()) {
     try {
       const d = JSON.parse(m.text);
+      addItems(d.definitions);
       const list = (d.definitions || []).filter((x) => x && x.id && (x.zones || x.surfaces));
       modCount += S.catalog.addAll(list, modNameForFolder(m.folder));
     } catch (e) { console.warn('mod defs', m.file, e); }
@@ -57,7 +61,7 @@ async function boot() {
   if (!S.palette.length) S.palette = Array.from({ length: 85 }, (_, i) => [i * 3, i * 3, i * 3]);
   S.meshes = new MeshLib(api);
   await S.meshes.init();
-  S.view = new Viewport($('#view'), { catalog: S.catalog, meshes: S.meshes, palette: () => S.palette, theme: THEMES[S.settings.theme || 'workshop'] });
+  S.view = new Viewport($('#view'), { catalog: S.catalog, items: S.items, meshes: S.meshes, palette: () => S.palette, theme: THEMES[S.settings.theme || 'workshop'] });
   bindView();
   bindUI();
   buildPartFilters();

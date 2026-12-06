@@ -265,6 +265,26 @@ export class Viewport {
       if (dm.preview_rot) { const r = dm.preview_rot; rm = new THREE.Matrix4().set(r[0], r[3], r[6], 0, r[1], r[4], r[7], 0, r[2], r[5], r[8], 0, 0, 0, 0, 1); }
       for (const e of lib.geos) addGeo(e, p, rm);
     }
+    // a fitted wheel / tyre item (an inventory item) drawn on the hub
+    const itemId = c.element && c.element.acc && c.element.acc.item && c.element.acc.item._type;
+    const item = itemId && this.ctx.items && this.ctx.items.get(itemId);
+    if (item) {
+      const lib = await meshes.get(item.mesh_file);
+      if (lib) {
+        const hub = (raw.meshes_dynamic || []).find((d) => /_hub(_b)?\.mesh$/.test(d.path) && d.pos);
+        const hp = hub ? hub.pos : [0, 0, 0];
+        // item models lie flat (wheel axis = up, rim face up); the hub faces +z, so turn up into +z
+        const rm = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+        const off = new THREE.Vector3(hp[0], hp[1], hp[2] + 0.066);
+        for (const e of lib.geos) {
+          const geo = meshes.painted(e, null, palette, null);
+          const mesh = new THREE.Mesh(geo, ghostMat || this.partMat);
+          mesh.position.copy(off); mesh.quaternion.setFromRotationMatrix(rm);
+          mesh.userData.compId = c.id;
+          holder.add(mesh);
+        }
+      }
+    }
     if (!drew) {
       // no model: draw the part's cells as a tinted block
       const g = def.geometry(c.ext);

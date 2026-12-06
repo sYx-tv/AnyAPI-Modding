@@ -73,7 +73,7 @@ const api = {
         else if (e.isFile() && e.name.endsWith('.json') && fs.statSync(p).size < 8e6) {
           try {
             const text = fs.readFileSync(p, 'utf8');
-            if (!text.includes('"definitions"') || !text.includes('"surfaces"')) continue;
+            if (!text.includes('"definitions"') || !(text.includes('"surfaces"') || text.includes('"mesh_file"'))) continue;
             const rel = path.relative(root, p).split(path.sep);
             out.push({ folder: rel[0] === 'mods' ? rel[1] : rel[0], file: rel.join('/'), text });
           } catch { /* unreadable */ }
