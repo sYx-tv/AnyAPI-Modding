@@ -139,6 +139,22 @@ export function runChecks(creation, catalog, vi = 0) {
       occ.set(k, c.id);
     }
   }
+  // parts on angled plates: checked inside their own plate grid
+  for (const gr of v.grids) {
+    if (!gr.origin) continue;
+    const gocc = new Map(), gname = new Map();
+    for (const c of gr.components) {
+      const def = catalog.get(c._did);
+      if (!def || def.missing) { push('error', 'missing-def', `"${c._did}" is not installed (its mod is missing or turned off). It will be dropped in game.`, [c.id]); continue; }
+      gname.set(c.id, def.name);
+      if (det(rotOf(c)) < 0) push('error', 'mirror-rot', `${def.name} is mirrored inside out (a reflected rotation).`, [c.id]);
+      for (const cell of placedGeometry(def, c).physCells) {
+        const k = key(cell), o = gocc.get(k);
+        if (o !== undefined && o !== c.id) push('error', 'overlap', `${def.name} overlaps ${gname.get(o)} on an angled plate.`, [c.id, o]);
+        gocc.set(k, c.id);
+      }
+    }
+  }
   dedupe(out, 'overlap');
 
   // ---- faces: attachment, port mating, torque
@@ -253,7 +269,6 @@ export function runChecks(creation, catalog, vi = 0) {
   if (needPower.length && !classes.has('battery') && ![...geo.values()].some((x) => /battery/.test(x.def.id))) push('info', 'no-battery', `No battery: ${needPower.length} part(s) need power (${[...new Set(needPower.map((x) => x.def.name))].slice(0, 3).join(', ')}...).`, needPower.map((x) => x.c.id));
   for (const { c, def } of geo.values()) if (def.cls === 'microcontroller' && !(c.script || '').trim()) push('info', 'mc-empty', 'A microcontroller has no program yet.', [c.id]);
 
-  if (creation.surfaceGridParts(v)) push('info', 'surface-grids', `${creation.surfaceGridParts(v)} part(s) sit on angled plates. They are kept as they are but can't be edited here yet.`);
   const order = { error: 0, warning: 1, info: 2 };
   out.sort((a, b) => order[a.level] - order[b.level]);
   return out;

@@ -26,6 +26,7 @@ export class Creation {
       if (!v.grids.some((g) => !g.origin)) v.grids.unshift({ components: [] });
       for (const g of v.grids) for (const c of g.components) {
         Object.defineProperty(c, '_did', { value: names[c.def], writable: true, enumerable: false, configurable: true });
+        Object.defineProperty(c, '_grid', { value: g.origin ? g : null, writable: true, enumerable: false, configurable: true });
       }
     }
   }
@@ -39,6 +40,9 @@ export class Creation {
 
   // every component on the main grid
   parts(v) { return this.mainGrid(v).components; }
+
+  // every component, angled-plate grids included (each has a non-enumerable _grid; null on the main grid)
+  allParts(v) { return v.grids.flatMap((g) => g.components); }
 
   surfaceGridParts(v) { return v.grids.filter((g) => g.origin).reduce((n, g) => n + g.components.length, 0); }
 
@@ -55,6 +59,7 @@ export class Creation {
     if (rot && rot.join() !== I3.join()) c.rot = [...rot];
     if (ext && ext.some((x) => x)) c.ext = [...ext];
     Object.defineProperty(c, '_did', { value: did, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(c, '_grid', { value: null, writable: true, enumerable: false, configurable: true });
     return c;
   }
 

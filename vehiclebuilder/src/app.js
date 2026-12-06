@@ -8,6 +8,7 @@ import { parsePalette } from './core/meshfile.js';
 import { modNameForFolder } from './core/fsnames.js';
 import { GRID, I3, ROT_X, ROT_Y, ROT_Z, rotMul, rotOf, add, sub, key, eq, rotApply, DIRS } from './core/geom.js';
 import * as ops from './core/ops.js';
+import * as G from './core/grids.js';
 import { route } from './core/router.js';
 import { Viewport, NODE_TYPE_COLORS } from './view/viewport.js';
 import { MeshLib } from './view/meshlib.js';
@@ -139,7 +140,7 @@ function loadDoc(text, name, savedName, dirty) {
 
 function biggestVehicle() {
   let best = 0, bn = -1;
-  S.cr.vehicles.forEach((v, i) => { const n = S.cr.parts(v).length + v.edges.length; if (n > bn) { bn = n; best = i; } });
+  S.cr.vehicles.forEach((v, i) => { const n = S.cr.allParts(v).length + v.edges.length; if (n > bn) { bn = n; best = i; } });
   return best;
 }
 
@@ -159,7 +160,7 @@ function restore(i) {
   S.cr = Creation.fromJSON(st.snap);
   S.vi = Math.min(st.vi, S.cr.vehicles.length - 1);
   S.hIndex = i;
-  const ids = new Set(S.cr.parts(vehicle()).map((c) => c.id));
+  const ids = new Set(S.cr.allParts(vehicle()).map((c) => c.id));
   S.sel = new Set([...S.sel].filter((id) => ids.has(id)));
   S.selLink = null;
   S.dirty = true; updateTitle();
@@ -190,6 +191,7 @@ function refreshAll() {
     S.view.syncFrame(S.cr, S.vi, S.selNodes);
     S.view.syncLinks(S.cr, S.vi, S.selLink);
     S.view.showSelection(S.cr, S.vi, S.sel);
+    S.view._hoverId = undefined; S.view.showHover(S.cr, S.vi, S.hoverComp && !S.sel.has(S.hoverComp) && (S.tool === "select" || S.tool === "paint") ? S.hoverComp : null);
     floorToBuild();
     runChecksSoon();
     renderInspector();
@@ -234,7 +236,12 @@ function buildPartFilters() {
   const chips = $('#catChips');
   chips.innerHTML = '';
   const mk = (k, label) => h('span', { class: 'chip' + (S.catFilter === k ? ' on' : ''), onclick: () => { S.catFilter = k; buildPartFilters(); renderPartList(); } }, label);
-  chips.append(mk('all', 'All'), mk('fav', '★ Favourites'), mk('recent', 'Recent'), ...cats.filter((c) => c !== 'building' && c !== 'furniture').map((c) => mk(c, CATEGORY_LABELS[c] || c)), mk('furniture', 'Furniture'));
+  const rest = [...cats.filter((c) => c !== 'building' && c !== 'furniture'), 'furniture'];
+  // keep the list short: the first few categories, the rest behind "More"
+  const SHOW = 6, open = S.chipsOpen || rest.indexOf(S.catFilter) >= SHOW;
+  const shown = open ? rest : rest.slice(0, SHOW);
+  chips.append(mk('all', 'All'), mk('fav', '★ Favourites'), mk('recent', 'Recent'), ...shown.map((c) => mk(c, CATEGORY_LABELS[c] || c)));
+  if (rest.length > SHOW) chips.append(h('span', { class: 'chip more', onclick: () => { S.chipsOpen = !open; buildPartFilters(); } }, open ? 'Less ▴' : `More (${rest.length - SHOW}) ▾`));
 }
 
 function partMatches(d, q) {
@@ -408,7 +415,46 @@ function placeAnchor(hit) {
 function stampPlacement(hit) {
   const anchor = placeAnchor(hit);
   if (!anchor) return null;
-  const n = hit.normal;
+  return stampPlacementAt(anchor, hit.normal);
+}
+
+// where a placement lands when it targets an angled plate (or a part already on one):
+// { grid, anchor, normal } in that grid's own cells, or null for the normal grid
+function angledTarget(hit, e) {
+  if (!hit || hit.floor) return null;
+  const v = vehicle();
+  const ray = S.view.ray(e.clientX, e.clientY).ray, rd = [ray.direction.x, ray.direction.y, ray.direction.z];
+  if (hit.sub) {
+    const c = ops.partById(S.cr, v, hit.compId);
+    if (!c || !c._grid) return null;
+    const g = c._grid;
+    const inside = toLocalRound(g, [0, 1, 2].map((a) => hit.pointCells[a] + rd[a] * 0.05));
+    const ln = G.dirToLocal(g, hit.normalF);
+    const ax = [0, 1, 2].reduce((b, i) => (Math.abs(ln[i]) > Math.abs(ln[b]) ? i : b), 0);
+    const n = [0, 0, 0]; n[ax] = Math.sign(ln[ax]);
+    return { grid: g, anchor: add(inside, n), normal: n };
+  }
+  if (hit.frame && hit.frame.plate) {
+    const plate = v.plates.find((p) => p.id === hit.frame.plate);
+    const N = new Map(v.nodes.map((n) => [n.id, n.pos]));
+    const pts = plate ? plate.nodes.map((id) => N.get(id)).filter(Boolean) : [];
+    let dir = pts.length >= 3 && G.plateDir(pts);
+    if (!dir || G.isAxisDir(dir)) return null;
+    if (G.dot(dir, rd) > 0) dir = dir.map((x) => -x); // the side facing the camera
+    let grid = G.consistentGrid(pts[0], dir);
+    grid = v.grids.find((x) => G.sameGrid(x, grid)) || grid;
+    // exact point where the ray meets the plate
+    const o = [ray.origin.x / GRID, ray.origin.y / GRID, ray.origin.z / GRID];
+    const tt = G.dot(dir, [0, 1, 2].map((a) => pts[0][a] - o[a])) / G.dot(dir, rd);
+    const w = [0, 1, 2].map((a) => o[a] + rd[a] * tt);
+    const l = G.toLocal(grid, w);
+    return { grid, anchor: [Math.round(l[0]), 0, Math.round(l[2])], normal: [0, 1, 0] };
+  }
+  return null;
+}
+function toLocalRound(g, w) { return G.toLocal(g, w).map(Math.round); }
+
+function stampPlacementAt(anchor, n) {
   const parts = S.stamp.parts.map((p) => ({ ...p, pos: rotApply(S.stampRot, p.pos), rot: rotMul(S.stampRot, p.rot || I3) }));
   const cells = [];
   for (const p of parts) { const d = S.catalog.get(p.did) || S.catalog.unknown(p.did); for (const c of placedGeometry(d, { pos: p.pos, rot: p.rot, ext: p.ext }).cells) cells.push(c); }
@@ -434,14 +480,18 @@ function onHover(e) {
   const hit = V.pick(e.clientX, e.clientY);
   $('#stCell').textContent = hit ? 'Cell ' + (hit.floor ? add(hit.cell, [0, 1, 0]) : hit.cell).join(', ') : '';
   if (S.tool === 'place' && S.stamp) {
-    const placed = stampPlacement(hit);
+    const at = angledTarget(hit, e);
+    const placed = at ? stampPlacementAt(at.anchor, at.normal) : stampPlacement(hit);
     if (!placed) { V.setGhost(null); return; }
-    const occ = ops.occupancy(S.cr, vehicle(), S.catalog);
+    const occ = at ? ops.gridOccupancy(S.cr, vehicle(), S.catalog, at.grid) : ops.occupancy(S.cr, vehicle(), S.catalog);
     let ok = placed.every((p) => ops.fits(S.catalog, occ, S.catalog.get(p.did) || S.catalog.unknown(p.did), p));
+    const grid = at ? at.grid : null;
+    for (const p of placed) p.grid = grid;
     const p0 = placed[0];
     if (placed.length === 1) { V._groupSig = null; } else V._ghostSig = 'group';
-    if (placed.length === 1) V.setGhost(S.catalog.get(p0.did), { _did: p0.did, pos: p0.pos, rot: p0.rot, ext: p0.ext, colors: S.stamp.parts[0].extra && S.stamp.parts[0].extra.colors }, ok);
+    if (placed.length === 1) V.setGhost(S.catalog.get(p0.did), { _did: p0.did, _grid: grid, pos: p0.pos, rot: p0.rot, ext: p0.ext, colors: S.stamp.parts[0].extra && S.stamp.parts[0].extra.colors }, ok);
     else setGroupGhost(placed, ok);
+    if (at) $('#stCell').textContent = 'On angled plate · ' + at.anchor.join(', ');
     S.pendingPlace = { placed, ok };
   } else if (S.tool === 'strut') {
     V.clearOverlay('preview');
@@ -475,18 +525,20 @@ function onHover(e) {
   } else if (S.tool === 'select' || S.tool === 'paint') {
     const id = hit && hit.compId;
     if (id !== S.hoverComp) { S.hoverComp = id; const c = id && ops.partById(S.cr, vehicle(), id); $('#stMsg').textContent = c ? partLabel(c) : ''; }
+    V.showHover(S.cr, S.vi, id && !S.sel.has(id) ? id : null);
   }
+  if (S.tool !== 'select' && S.tool !== 'paint') V.showHover(S.cr, S.vi, null);
 }
 
 function setGroupGhost(placed, ok) {
-  const sig = JSON.stringify(placed.map((p) => [p.did, p.pos, p.rot, p.ext])) + ok;
+  const sig = JSON.stringify(placed.map((p) => [p.did, p.pos, p.rot, p.ext, p.grid && [p.grid.origin, p.grid.dir]])) + ok;
   if (S.view._groupSig === sig) return;
   S.view._groupSig = sig;
   S.view._ghostToken = (S.view._ghostToken || 0) + 1;
   const gg = S.view.groups.ghost;
   for (const ch of [...gg.children]) gg.remove(ch);
   S.view._ghostSig = 'group';
-  for (const p of placed) S.view.addGhostCopy(S.catalog.get(p.did) || S.catalog.unknown(p.did), { _did: p.did, pos: p.pos, rot: p.rot, ext: p.ext }, ok);
+  for (const p of placed) S.view.addGhostCopy(S.catalog.get(p.did) || S.catalog.unknown(p.did), { _did: p.did, _grid: p.grid || null, pos: p.pos, rot: p.rot, ext: p.ext }, ok);
 }
 
 const cellV = (c) => new THREE.Vector3(c[0] * GRID, c[1] * GRID, c[2] * GRID);
@@ -584,7 +636,7 @@ function onRight(e) {
     if (d && d.cls === 'microcontroller') items.push({ label: 'Edit program…', icon: 'code', run: () => editMc(c) });
     items.push({ label: 'Duplicate', icon: 'copy', key: 'Ctrl+D', run: () => copySel(true) });
     items.push({ label: 'Mirror copy', icon: 'mirror', run: () => mirrorSelection() });
-    items.push({ label: 'Select all like this', run: () => { S.sel = new Set(S.cr.parts(vehicle()).filter((x) => x._did === c._did).map((x) => x.id)); refreshAll(); } });
+    items.push({ label: 'Select all like this', run: () => { S.sel = new Set(S.cr.allParts(vehicle()).filter((x) => x._did === c._did).map((x) => x.id)); refreshAll(); } });
     items.push('-');
     items.push({ label: 'Delete', icon: 'trash', key: 'Del', run: () => deleteSelection() });
   } else if (hit && hit.frame) {
@@ -605,27 +657,24 @@ function placeStamp(placed) {
   const idMap = [];
   placed.forEach((p, i) => {
     const extra = S.stamp.parts[i].extra || null;
-    const c = ops.addPart(S.cr, v, p.did, p.pos, p.rot, p.ext, extra);
+    const c = ops.addPart(S.cr, v, p.did, p.pos, p.rot, p.ext, extra, p.grid);
     if (c.user_defined_alias) c.user_defined_alias = ops.uniqueAlias(S.cr, v, c.user_defined_alias, c.id);
     newIds.push(c.id); idMap[i] = c.id;
   });
   for (const l of S.stamp.links || []) {
     const nl = JSON.parse(JSON.stringify(l.link));
     nl.p0.comp = idMap[l.a]; nl.p1.comp = idMap[l.b];
-    if (nl.points) { const shift = sub(placed[l.a].pos, rotApply(S.stampRot, S.stamp.parts[l.a].pos)); nl.points = nl.points.map((pt) => add(rotApply(S.stampRot, pt), shift)); }
+    if (nl.points && placed[l.a].grid) nl.points = []; // bends are world cells; drop them on angled plates
+    else if (nl.points) { const shift = sub(placed[l.a].pos, rotApply(S.stampRot, S.stamp.parts[l.a].pos)); nl.points = nl.points.map((pt) => add(rotApply(S.stampRot, pt), shift)); }
     v[l.save].push(nl);
   }
   let twins = 0;
   if (S.mirror.on) {
-    const occ2 = ops.occupancy(S.cr, v, S.catalog);
     for (const id of newIds) {
       const c = ops.partById(S.cr, v, id);
-      const m = ops.mirroredComponent(S.catalog, c, S.mirror.axis, S.mirror.plane2);
-      if (m.same) continue;
-      const d = S.catalog.get(m.did);
-      if (!ops.fits(S.catalog, occ2, d, { pos: m.pos, rot: m.rot, ext: m.ext })) continue;
-      const t = ops.addPart(S.cr, v, m.did, m.pos, m.rot, m.ext, ops.copyExtras(c));
-      if (t.user_defined_alias) t.user_defined_alias = ops.uniqueAlias(S.cr, v, mirrorAlias(t.user_defined_alias), t.id);
+      const m = mirrorTarget(c);
+      if (!m || m.same || !mirrorFits(m)) continue;
+      addMirrorTwin(c, m);
       twins++;
     }
   }
@@ -747,9 +796,38 @@ function finishLink(b) {
   linkState.a = null; linkState.points = [];
   commit('Connect ' + LINK_KINDS[kind].label.toLowerCase());
 }
+// where the mirror copy of a part goes. Parts on angled plates mirror their whole plate grid:
+// the grid's origin and direction reflect, and inside it the part flips across its local x
+function mirrorTarget(c) {
+  const ax = S.mirror.axis, p2 = S.mirror.plane2;
+  if (!c._grid) return { ...ops.mirroredComponent(S.catalog, c, ax, p2), grid: null };
+  if (ax === 1) return null; // a top/bottom mirror of an angled plate is not supported
+  const g = c._grid;
+  const o = [...g.origin], d = [...g.dir];
+  o[ax] = p2 - o[ax]; d[ax] = -d[ax];
+  let grid = { origin: o, dir: d, components: [] };
+  const L = { pos: c.pos, rot: c.rot, ext: c.ext };
+  Object.defineProperty(L, '_did', { value: c._did });
+  const m = ops.mirroredComponent(S.catalog, L, 0, 0);
+  const have = vehicle().grids.find((x) => G.sameGrid(x, grid));
+  if (have) { m.pos = G.toLocal(have, G.toWorld(grid, m.pos)).map(Math.round); grid = have; }
+  m.same = m.same && grid === g;
+  return { ...m, grid };
+}
+function mirrorFits(m, skip) {
+  const v = vehicle(), d = S.catalog.get(m.did) || S.catalog.unknown(m.did);
+  const occ = m.grid ? ops.gridOccupancy(S.cr, v, S.catalog, m.grid, skip) : ops.occupancy(S.cr, v, S.catalog, skip);
+  return ops.fits(S.catalog, occ, d, { pos: m.pos, rot: m.rot, ext: m.ext });
+}
+function addMirrorTwin(c, m) {
+  const t = ops.addPart(S.cr, vehicle(), m.did, m.pos, m.rot, m.ext, ops.copyExtras(c), m.grid);
+  if (t.user_defined_alias) t.user_defined_alias = ops.uniqueAlias(S.cr, vehicle(), mirrorAlias(t.user_defined_alias), t.id);
+  return t;
+}
 function mirrorPartOf(c) {
-  const m = ops.mirroredComponent(S.catalog, c, S.mirror.axis, S.mirror.plane2);
-  return S.cr.parts(vehicle()).find((x) => x._did === m.did && eq(x.pos || [0, 0, 0], m.pos));
+  const m = mirrorTarget(c);
+  if (!m) return null;
+  return S.cr.allParts(vehicle()).find((x) => x._did === m.did && eq(x.pos || [0, 0, 0], m.pos) && (m.grid ? x._grid && G.sameGrid(x._grid, m.grid) : !x._grid));
 }
 function blockedCells(exceptIds) {
   const v = vehicle();
@@ -768,7 +846,7 @@ function autoRoute(a, b) {
 function rerouteLink(sel) {
   const v = vehicle();
   const l = v[sel.save][sel.index];
-  const byId = new Map(S.cr.parts(v).map((c) => [c.id, c]));
+  const byId = new Map(S.cr.allParts(v).map((c) => [c.id, c]));
   const ca = byId.get(l.p0.comp), cb = byId.get(l.p1.comp);
   if (!ca || !cb) return;
   const ga = placedGeometry(S.catalog.get(ca._did), ca).logic[l.p0.pos || 0], gb = placedGeometry(S.catalog.get(cb._did), cb).logic[l.p1.pos || 0];
@@ -809,7 +887,7 @@ function slotUnder(e) {
 }
 
 // ---------------------------------------------------------------- selection actions
-function selectedParts() { const v = vehicle(); return S.cr.parts(v).filter((c) => S.sel.has(c.id)); }
+function selectedParts() { const v = vehicle(); return S.cr.allParts(v).filter((c) => S.sel.has(c.id)); }
 function deleteParts(ids) {
   const v = vehicle();
   const all = new Set(ids);
@@ -826,18 +904,31 @@ function deleteSelection() {
 function moveSelection(delta) {
   if (!S.sel.size) return;
   const v = vehicle();
+  const all = selectedParts();
+  const main = all.filter((c) => !c._grid), angled = all.filter((c) => c._grid);
   const occ = ops.occupancy(S.cr, v, S.catalog, S.sel);
-  const moved = selectedParts().map((c) => ({ c, def: S.catalog.get(c._did) || S.catalog.unknown(c._did) }));
-  const blocked = moved.some(({ c, def }) => !ops.fits(S.catalog, occ, def, { ...c, pos: add(c.pos || [0, 0, 0], delta), rot: c.rot, ext: c.ext }));
+  const blocked = main.some((c) => !ops.fits(S.catalog, occ, S.catalog.get(c._did) || S.catalog.unknown(c._did), { ...c, pos: add(c.pos || [0, 0, 0], delta), rot: c.rot, ext: c.ext }));
   if (blocked && !S.settings.allowOverlap) { status('Blocked'); return; }
-  ops.moveParts(S.cr, v, [...S.sel], delta);
+  ops.moveParts(S.cr, v, main.map((c) => c.id), delta);
+  // parts on angled plates move along their plate's own grid: pick the plate axis closest to the move
+  for (const c of angled) {
+    const l = G.dirToLocal(c._grid, delta);
+    const a = [0, 1, 2].reduce((b, i) => (Math.abs(l[i]) > Math.abs(l[b]) ? i : b), 0);
+    const d = [0, 0, 0]; d[a] = Math.sign(l[a]);
+    c.pos = add(c.pos || [0, 0, 0], d);
+  }
   commit('Move');
 }
 function rotateSelection(r) {
   if (!S.sel.size) return;
   const parts = selectedParts();
-  const pivot = parts.length === 1 ? parts[0].pos || [0, 0, 0] : ops.groupCenter(S.catalog, parts);
-  ops.rotateParts(S.cr, vehicle(), [...S.sel], r, pivot);
+  const main = parts.filter((c) => !c._grid);
+  if (main.length) {
+    const pivot = main.length === 1 ? main[0].pos || [0, 0, 0] : ops.groupCenter(S.catalog, main);
+    ops.rotateParts(S.cr, vehicle(), main.map((c) => c.id), r, pivot);
+  }
+  // parts on angled plates turn in place, around their plate's own axes (Q/E spins them on the plate)
+  for (const c of parts.filter((x) => x._grid)) ops.rotateParts(S.cr, vehicle(), [c.id], r, c.pos || [0, 0, 0]);
   commit('Turn');
 }
 function cameraAxisDelta(dx, dz) {
@@ -851,7 +942,9 @@ let clipboard = null;
 function copySel(andPaste) {
   const parts = selectedParts();
   if (!parts.length) return;
-  const center = ops.groupCenter(S.catalog, parts);
+  const g0 = parts[0]._grid, onePlate = g0 && parts.every((c) => c._grid === g0);
+  const posOf = (c) => (onePlate || !c._grid ? c.pos || [0, 0, 0] : G.toWorld(c._grid, c.pos || [0, 0, 0]).map(Math.round));
+  const center = onePlate ? ops.groupCenter(S.catalog, parts.map((c) => { const L = { pos: c.pos, rot: c.rot, ext: c.ext }; Object.defineProperty(L, '_did', { value: c._did }); return L; })) : ops.groupCenter(S.catalog, parts);
   const idx = new Map(parts.map((c, i) => [c.id, i]));
   const v = vehicle();
   const links = [];
@@ -859,7 +952,7 @@ function copySel(andPaste) {
     const nl = JSON.parse(JSON.stringify(l)); if (nl.points) nl.points = nl.points.map((p) => sub(p, center));
     links.push({ save: sk, a: idx.get(l.p0.comp), b: idx.get(l.p1.comp), link: nl });
   }
-  clipboard = { parts: parts.map((c) => ({ did: c._did, pos: sub(c.pos || [0, 0, 0], center), rot: rotOf(c), ext: c.ext ? [...c.ext] : [0, 0, 0], extra: ops.copyExtras(c) })), links };
+  clipboard = { parts: parts.map((c) => ({ did: c._did, pos: sub(posOf(c), center), rot: rotOf(c), ext: c.ext ? [...c.ext] : [0, 0, 0], extra: ops.copyExtras(c) })), links };
   if (andPaste) paste(); else status(`Copied ${parts.length} part(s)`);
 }
 function paste() {
@@ -873,17 +966,12 @@ function mirrorSelection() {
   const parts = selectedParts();
   if (!parts.length) return;
   const v = vehicle();
-  const occ = ops.occupancy(S.cr, v, S.catalog);
   const map = new Map();
   let skipped = 0;
   for (const c of parts) {
-    const m = ops.mirroredComponent(S.catalog, c, S.mirror.axis, S.mirror.plane2);
-    if (m.same) { skipped++; continue; }
-    const d = S.catalog.get(m.did);
-    if (!ops.fits(S.catalog, occ, d, { pos: m.pos, rot: m.rot, ext: m.ext })) { skipped++; continue; }
-    const t = ops.addPart(S.cr, v, m.did, m.pos, m.rot, m.ext, ops.copyExtras(c));
-    if (t.user_defined_alias) t.user_defined_alias = ops.uniqueAlias(S.cr, v, mirrorAlias(t.user_defined_alias), t.id);
-    map.set(c.id, t.id);
+    const m = mirrorTarget(c);
+    if (!m || m.same || !mirrorFits(m)) { skipped++; continue; }
+    map.set(c.id, addMirrorTwin(c, m).id);
   }
   for (const sk of LINK_SAVE_KEYS) {
     const extra = [];
@@ -925,9 +1013,16 @@ function renderInspector() {
   if (S.selLink) return box.append(linkInspector(S.selLink));
   const parts = selectedParts();
   if (!parts.length) {
+    const st = buildStats();
+    const kb = (k, what) => { const r = h('div', { class: 'krow' }); r.innerHTML = `<span>${k}</span><span>${what}</span>`; return r; };
     box.append(h('div', { class: 'empty' }, h('div', { style: { fontSize: '15px', color: 'var(--text)', marginBottom: '6px' } }, 'Nothing selected'),
-      'Pick a part on the left to place it, or click one in the view to edit it.',
-      h('div', { style: { marginTop: '14px', lineHeight: '1.7' } }, 'Right-drag to orbit, middle-drag to pan, wheel to zoom.', h('br'), 'Press F1 for every key.')));
+      'Pick a part on the left to place it, or click one in the view to edit it.'));
+    if (st.parts || st.struts) box.append(h('div', { class: 'sec' }, h('h4', null, 'This build'),
+      h('div', { class: 'statgrid' }, ...[['Parts', st.parts], ['Struts', st.struts], ['Plates', st.plates], ['Links', st.links], ['Size', st.size.map((x) => x.toFixed(1)).join(' × ') + ' m'], ['Tier', st.tier]].map(([k, x]) => h('div', {}, h('span', {}, k), h('b', {}, String(x))))),
+      h('div', { class: 'btnrow' }, h('button', { class: 'btn', onclick: () => frameAll() }, 'Frame build'), h('button', { class: 'btn', onclick: () => switchTab('checks') }, 'See checks'))));
+    box.append(h('div', { class: 'sec kbox' }, h('h4', null, 'Keys'),
+      kb('<kbd>Right</kbd> drag', 'orbit'), kb('<kbd>Middle</kbd> drag', 'pan'), kb('<kbd>Wheel</kbd>', 'zoom'), kb('<kbd>Home</kbd>', 'frame build'),
+      kb('<kbd>Q</kbd><kbd>E</kbd>', 'turn'), kb('<kbd>Ctrl</kbd>+<kbd>D</kbd>', 'duplicate'), kb('<kbd>M</kbd>', 'mirror mode'), kb('<kbd>F1</kbd>', 'every key')));
     return;
   }
   if (parts.length > 1) {
@@ -1026,7 +1121,7 @@ function linkInspector(sel) {
   const v = vehicle();
   const l = v[sel.save][sel.index];
   const kind = kindOfSave(sel.save);
-  const byId = new Map(S.cr.parts(v).map((c) => [c.id, c]));
+  const byId = new Map(S.cr.allParts(v).map((c) => [c.id, c]));
   const end = (p) => { const c = byId.get(p.comp); if (!c) return 'missing part'; const d = S.catalog.get(c._did); const n = d && d.logic[p.pos || 0]; return partLabel(c) + (n && n.id ? ' · ' + n.id : ''); };
   const box = h('div');
   box.append(h('div', { class: 'title-row' }, h('div', null, h('div', { class: 'big' }, LINK_KINDS[kind].label + ' link'), h('div', { class: 'desc' }, end(l.p0), ' → ', end(l.p1)))));
@@ -1093,11 +1188,11 @@ function focusCheck(c) {
 
 function buildStats() {
   const v = vehicle();
-  const parts = S.cr.parts(v);
+  const parts = S.cr.allParts(v);
   let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], tier = 0, tierPart = null;
   const grow = (p) => { for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]); hi[a] = Math.max(hi[a], p[a]); } };
   for (const n of v.nodes) grow(n.pos);
-  for (const c of parts) { const d = S.catalog.get(c._did); if (!d) continue; for (const cell of placedGeometry(d, c).cells) grow(cell); if ((d.tier ?? 0) > tier) { tier = d.tier; tierPart = d.name; } }
+  for (const c of parts) { const d = S.catalog.get(c._did); if (!d) continue; for (const cell of ops.cellsOf(S.catalog, c)) grow(cell); if ((d.tier ?? 0) > tier) { tier = d.tier; tierPart = d.name; } }
   const size = lo[0] === Infinity ? [0, 0, 0] : hi.map((x, a) => ((x - lo[a] + 1) * GRID));
   const links = LINK_SAVE_KEYS.reduce((n, k) => n + (v[k] || []).length, 0);
   return { parts: parts.length, struts: v.edges.length, plates: v.plates.length, links, size, tier, tierPart };
@@ -1113,15 +1208,15 @@ function renderOutline() {
     h('div', null, h('b', null, st.size.map((x) => x.toFixed(2)).join(' × ')), h('span', null, 'size in metres (W × H × L)')),
     h('div', { title: st.tierPart ? 'Highest: ' + st.tierPart : '' }, h('b', null, st.tier ? 'T' + st.tier : '-'), h('span', null, 'highest tech tier (loot level)'))));
   if (S.cr.vehicles.length > 1) {
-    const sel = h('select', { onchange: (e) => { S.vi = +e.target.value; S.sel.clear(); S.selLink = null; refreshAll(); frameAll(); } }, S.cr.vehicles.map((vv, i) => h('option', { value: i, selected: i === S.vi }, `Body ${i + 1} (${S.cr.parts(vv).length} parts, ${vv.edges.length} struts)`)));
+    const sel = h('select', { onchange: (e) => { S.vi = +e.target.value; S.sel.clear(); S.selLink = null; refreshAll(); frameAll(); } }, S.cr.vehicles.map((vv, i) => h('option', { value: i, selected: i === S.vi }, `Body ${i + 1} (${S.cr.allParts(vv).length} parts, ${vv.edges.length} struts)`)));
     box.append(h('div', { class: 'sec' }, h('h4', null, 'Bodies in this creation'), h('div', { class: 'field' }, sel), h('div', { class: 'desc' }, 'Separate bodies (wheels on hinges, trailers) are edited one at a time.')));
   }
   const counts = new Map();
-  for (const c of S.cr.parts(vehicle())) counts.set(c._did, (counts.get(c._did) || 0) + 1);
+  for (const c of S.cr.allParts(vehicle())) counts.set(c._did, (counts.get(c._did) || 0) + 1);
   const sec = h('div', { class: 'sec' }, h('h4', null, 'Parts in this build'));
   for (const [did, n] of [...counts].sort((a, b) => b[1] - a[1])) {
     const d = S.catalog.get(did);
-    sec.append(h('div', { class: 'out-row', onclick: () => { S.sel = new Set(S.cr.parts(vehicle()).filter((c) => c._did === did).map((c) => c.id)); refreshAll(); renderToolOptions(); } },
+    sec.append(h('div', { class: 'out-row', onclick: () => { S.sel = new Set(S.cr.allParts(vehicle()).filter((c) => c._did === did).map((c) => c.id)); refreshAll(); renderToolOptions(); } },
       h('span', { class: 'dot', style: { width: '9px', height: '9px', borderRadius: '3px', background: CAT_DOT[d ? d.category : ''] || '#888' } }), d ? d.name : did + ' (missing)', d && d.source !== 'Anymaker' ? h('span', { class: 'badge mod' }, shortSrc(d.source)) : null, h('span', { class: 'meta' }, '×' + n)));
   }
   box.append(sec);
@@ -1265,7 +1360,7 @@ function bindUI() {
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (ctrl) {
-      const map = { z: undo, y: redo, s: () => save(e.shiftKey), o: openDialog, n: cmds.new, c: () => copySel(false), v: paste, d: () => copySel(true), f: () => { $('#partSearch').focus(); $('#partSearch').select(); }, a: () => { S.sel = new Set(S.cr.parts(vehicle()).map((c) => c.id)); refreshAll(); renderToolOptions(); } };
+      const map = { z: undo, y: redo, s: () => save(e.shiftKey), o: openDialog, n: cmds.new, c: () => copySel(false), v: paste, d: () => copySel(true), f: () => { $('#partSearch').focus(); $('#partSearch').select(); }, a: () => { S.sel = new Set(S.cr.allParts(vehicle()).map((c) => c.id)); refreshAll(); renderToolOptions(); } };
       if (k === 'z' && e.shiftKey) { e.preventDefault(); redo(); return; }
       if (map[k]) { e.preventDefault(); map[k](); }
       return;
@@ -1312,4 +1407,4 @@ const inv = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 
 window.addEventListener('error', (e) => { console.error(e.error || e.message); toast('Something went wrong: ' + (e.message || e), 'err', 6000); });
 boot().catch((e) => { console.error(e); loading(true, 'Could not start: ' + e.message); });
-window.__vb = { loadDoc, setTool, pickPart, setTheme, commit, setMirror, frameAll, openDialog, editMc, save, switchTab, undo, redo };
+window.__vb = { mirrorTarget, moveSelection, rotateSelection, deleteSelection, mirrorSelection, copySel, loadDoc, setTool, pickPart, setTheme, commit, setMirror, frameAll, openDialog, editMc, save, switchTab, undo, redo };

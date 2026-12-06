@@ -1,12 +1,16 @@
 // Edit operations on a Creation (pure data; the app records history around them).
 import { add, sub, key, rotMul, rotApply, mirrorMatrix, rotOf, I3, eq, DIRS } from './geom.js';
+import { toWorld } from './grids.js';
 import { placedGeometry, LINK_KINDS, LINK_SAVE_KEYS, kindOfNodeType } from './catalog.js';
 
-export function partById(cr, v, id) { return cr.parts(v).find((c) => c.id === id); }
+export function partById(cr, v, id) { return cr.allParts(v).find((c) => c.id === id); }
 
+// world cells a part covers (angled-plate parts: rounded to the nearest world cell)
 export function cellsOf(catalog, c) {
   const def = catalog.get(c._did) || catalog.unknown(c._did);
-  return placedGeometry(def, c).cells;
+  const cells = placedGeometry(def, c).cells;
+  if (!c._grid) return cells;
+  return cells.map((p) => toWorld(c._grid, p).map(Math.round));
 }
 
 // occupancy of physical cells, optionally ignoring some part ids
@@ -25,23 +29,41 @@ export function fits(catalog, occ, def, comp) {
   return true;
 }
 
-export function addPart(cr, v, did, pos, rot, ext, extra) {
+export function addPart(cr, v, did, pos, rot, ext, extra, grid) {
   const c = cr.newComponent(v, did, pos, rot, ext);
   if (extra) for (const [k, val] of Object.entries(extra)) if (!['def', 'id', 'pos', 'rot', 'ext'].includes(k)) c[k] = JSON.parse(JSON.stringify(val));
-  cr.mainGrid(v).components.push(c);
+  if (grid && grid.origin) {
+    // angled plate: join the grid for that plane (reuse an existing one, as the game does)
+    let g = v.grids.find((x) => x === grid) || v.grids.find((x) => x.origin && x.origin.join() === grid.origin.join() && x.dir.join() === grid.dir.join());
+    if (!g) { g = { origin: [...grid.origin], dir: [...grid.dir], components: [] }; v.grids.push(g); }
+    g.components.push(c);
+    c._grid = g;
+  } else cr.mainGrid(v).components.push(c);
   return c;
+}
+
+// occupied local cells of the parts in one angled grid
+export function gridOccupancy(cr, v, catalog, grid, skip) {
+  const occ = new Map();
+  const g = v.grids.find((x) => x.origin && grid.origin && x.origin.join() === grid.origin.join() && x.dir.join() === grid.dir.join());
+  if (!g) return occ;
+  for (const c of g.components) {
+    if (skip && skip.has(c.id)) continue;
+    const def = catalog.get(c._did); if (!def) continue;
+    for (const cell of placedGeometry(def, c).physCells) occ.set(key(cell), c.id);
+  }
+  return occ;
 }
 
 export function removeParts(cr, v, ids) {
   const set = new Set(ids);
-  const g = cr.mainGrid(v);
-  g.components = g.components.filter((c) => !set.has(c.id));
+  for (const g of v.grids) g.components = g.components.filter((c) => !set.has(c.id));
   for (const sk of LINK_SAVE_KEYS) v[sk] = (v[sk] || []).filter((l) => !set.has(l.p0 && l.p0.comp) && !set.has(l.p1 && l.p1.comp));
 }
 
 export function moveParts(cr, v, ids, delta) {
   const set = new Set(ids);
-  for (const c of cr.parts(v)) if (set.has(c.id)) c.pos = add(c.pos || [0, 0, 0], delta);
+  for (const c of cr.allParts(v)) if (set.has(c.id)) c.pos = add(c.pos || [0, 0, 0], delta);
   for (const sk of LINK_SAVE_KEYS) for (const l of v[sk] || []) {
     if (set.has(l.p0.comp) && set.has(l.p1.comp) && l.points) l.points = l.points.map((p) => add(p, delta));
   }
@@ -50,7 +72,7 @@ export function moveParts(cr, v, ids, delta) {
 // rotate parts as a group about a pivot cell
 export function rotateParts(cr, v, ids, r, pivot) {
   const set = new Set(ids);
-  for (const c of cr.parts(v)) {
+  for (const c of cr.allParts(v)) {
     if (!set.has(c.id)) continue;
     c.pos = add(rotApply(r, sub(c.pos || [0, 0, 0], pivot)), pivot);
     const nr = rotMul(r, rotOf(c));

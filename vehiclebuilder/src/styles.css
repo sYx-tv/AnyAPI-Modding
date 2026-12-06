@@ -53,6 +53,7 @@ input, select, textarea, button { font: inherit; color: inherit; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { padding: 3px 8px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim); font-size: 11.5px; cursor: pointer; }
 .chip:hover { color: var(--text); }
+.chip.more { background: transparent; border-style: dashed; }
 .chip.on { background: var(--accent); color: var(--accentText); border-color: var(--accent); }
 .list { flex: 1; overflow-y: auto; padding: 4px 6px 10px; }
 .cat-title { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim); padding: 10px 6px 4px; font-weight: 700; }
@@ -75,7 +76,7 @@ input, select, textarea, button { font: inherit; color: inherit; }
 #view canvas { display: block; outline: none; }
 #hint { position: absolute; top: 10px; left: 12px; right: 64px; margin: 0 auto; width: fit-content; max-width: calc(100% - 76px); text-align: center; line-height: 22px; padding: 7px 14px; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 14px; font-size: 12px; color: var(--dim); pointer-events: none; white-space: normal; backdrop-filter: blur(6px); }
 #hint b { color: var(--text); font-weight: 600; }
-#hint kbd, .keys kbd { display: inline-block; padding: 0 5px; margin: 0 1px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--panel2); color: var(--text); font: 600 11px/16px var(--font); }
+#hint kbd, .keys kbd, .kbox kbd { display: inline-block; padding: 0 5px; margin: 0 1px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--panel2); color: var(--text); font: 600 11px/16px var(--font); }
 #hint:empty { display: none; }
 #boxSel { position: absolute; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); display: none; pointer-events: none; }
 #viewButtons { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 4px; }
@@ -96,7 +97,7 @@ input, select, textarea, button { font: inherit; color: inherit; }
 .tab b.err { background: var(--err); color: #fff; } .tab b.warn { background: var(--warn); color: #221800; } .tab b.ok { background: var(--ok); color: #002211; }
 .tabpage { display: none; flex: 1; overflow-y: auto; padding: 12px; }
 .tabpage.active { display: block; }
-.empty { color: var(--dim); text-align: center; padding: 30px 10px; line-height: 1.6; }
+.empty { color: var(--dim); text-align: center; padding: 22px 10px 18px; line-height: 1.6; }
 .sec { margin-bottom: 14px; }
 .sec h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim); }
 .title-row { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
@@ -184,3 +185,9 @@ body.theme-blueprint .part-row .nm div:first-child, body.theme-blueprint .tool s
 /* neon look extras */
 body.theme-studio #topbar, body.theme-studio .panel { box-shadow: 0 1px 3px rgba(20,30,50,.08); }
 body.theme-studio .badge.tier { color: var(--text); }
+
+.statgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 10px; }
+.statgrid > div { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.statgrid span { color: var(--dim); font-size: 11px; }
+.statgrid b { color: var(--text); font-size: 13px; font-weight: 600; }
+.krow { display: flex; justify-content: space-between; padding: 3px 0; color: var(--dim); font-size: 12px; }

@@ -4,6 +4,7 @@ import { GRID, key, add, rotOf, DIRS } from '../core/geom.js';
 import { placedGeometry, LINK_KINDS, kindOfNodeType } from '../core/catalog.js';
 import { rasterLine } from '../core/checks.js';
 import { tiledPath } from './meshlib.js';
+import { worldXf, gridFrame, toWorld, dirToWorld } from '../core/grids.js';
 
 const CAT_COLORS = {
   engine: 0xc0563a, torque: 0x8f7a4a, wheel: 0x3a3f46, mechanical: 0x7a8a99, control: 0x4f7bb5, interface: 0x5f9ea0,
@@ -48,7 +49,7 @@ export class Viewport {
     this.partMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.12 });
     this.boxMatCache = new Map();
     this.groups = {};
-    for (const k of ['parts', 'frame', 'plates', 'links', 'overlay', 'ghost', 'select', 'grid']) { this.groups[k] = new THREE.Group(); this.scene.add(this.groups[k]); }
+    for (const k of ['parts', 'frame', 'plates', 'links', 'overlay', 'ghost', 'select', 'hover', 'grid']) { this.groups[k] = new THREE.Group(); this.scene.add(this.groups[k]); }
     this.partObjs = new Map(); // comp id -> { obj, sig }
     this.occ = new Map();      // cell key -> comp id
     this.frameOcc = new Map(); // cell key -> { node?: id, edge?: index }
@@ -184,34 +185,37 @@ export class Viewport {
     const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (const c of cells) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], c[a]); hi[a] = Math.max(hi[a], c[a]); }
     this.target.set((lo[0] + hi[0]) / 2 * GRID, (lo[1] + hi[1]) / 2 * GRID, (lo[2] + hi[2]) / 2 * GRID);
-    const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * GRID + 0.4;
-    this.orbit.dist = Math.max(0.8, size * 1.7);
+    // fit the bounding sphere in the narrower of the two view angles
+    const r = 0.5 * Math.hypot(hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1) * GRID + 0.1;
+    const vf = this.camera.fov * Math.PI / 360, hf = Math.atan(Math.tan(vf) * (this.camera.aspect || 1));
+    this.orbit.dist = Math.max(0.8, r / Math.sin(Math.min(vf, hf)) * 1.05);
     this.dirty = true;
   }
 
   // ---------- scene sync
-  _sig(c) { return [c._did, (c.pos || []).join(), rotOf(c).join(), (c.ext || []).join(), (c.colors || []).join(), JSON.stringify(c.element && c.element.acc || '')].join('|'); }
+  _sig(c) { return [c._did, c._grid ? c._grid.origin.join() + '/' + c._grid.dir.join() : '', (c.pos || []).join(), rotOf(c).join(), (c.ext || []).join(), (c.colors || []).join(), JSON.stringify(c.element && c.element.acc || '')].join('|'); }
 
   async syncParts(creation, vi, hiddenIds) {
     const v = creation.vehicles[vi];
-    const parts = creation.parts(v);
+    const parts = creation.allParts(v);
     const seen = new Set();
     this.occ.clear();
+    this.subObjs = [];
     const { catalog } = this.ctx;
     const jobs = [];
     for (const c of parts) {
       seen.add(c.id);
       const def = catalog.get(c._did) || catalog.unknown(c._did);
-      const g = placedGeometry(def, c);
-      for (const cell of g.cells) this.occ.set(key(cell), c.id);
+      if (!c._grid) { const g = placedGeometry(def, c); for (const cell of g.cells) this.occ.set(key(cell), c.id); }
       const sig = this._sig(c);
       const cur = this.partObjs.get(c.id);
-      if (cur && cur.sig === sig) { cur.obj.visible = !(hiddenIds && hiddenIds.has(c.id)); continue; }
+      if (cur && cur.sig === sig) { cur.obj.visible = !(hiddenIds && hiddenIds.has(c.id)); if (c._grid) this.subObjs.push(cur.obj); continue; }
       if (cur) { this.groups.parts.remove(cur.obj); disposeTree(cur.obj); }
       const holder = new THREE.Group();
       holder.userData.compId = c.id;
       this.groups.parts.add(holder);
       this.partObjs.set(c.id, { obj: holder, sig });
+      if (c._grid) this.subObjs.push(holder);
       jobs.push(this.buildPart(def, c, holder));
     }
     for (const [id, cur] of this.partObjs) if (!seen.has(id)) { this.groups.parts.remove(cur.obj); disposeTree(cur.obj); this.partObjs.delete(id); }
@@ -224,7 +228,7 @@ export class Viewport {
   async buildPart(def, c, holder, ghostMat) {
     const { meshes } = this.ctx;
     const palette = this.ctx.palette();
-    const rot = rotOf(c), pos = c.pos || [0, 0, 0], ext = c.ext || [0, 0, 0];
+    const xf = worldXf(c), rot = xf.R, pos = xf.t, ext = c.ext || [0, 0, 0];
     holder.position.set(pos[0] * GRID, pos[1] * GRID, pos[2] * GRID);
     const m = new THREE.Matrix4().set(rot[0], rot[3], rot[6], 0, rot[1], rot[4], rot[7], 0, rot[2], rot[5], rot[8], 0, 0, 0, 0, 1);
     holder.quaternion.setFromRotationMatrix(m);
@@ -398,12 +402,14 @@ export class Viewport {
   // world position of a part's connection node
   nodeWorld(creation, vi, comp, idx) {
     const def = this.ctx.catalog.get(comp._did);
-    if (!def) return toV(comp.pos || [0, 0, 0]);
+    const base = toV(worldXf(comp).t);
+    if (!def) return base;
     const g = placedGeometry(def, comp);
     const n = g.logic[idx || 0];
-    if (!n) return toV(comp.pos || [0, 0, 0]);
-    const d = DIRS[n.dirw] || [0, 0, 0];
-    return toV(n.posw).add(new THREE.Vector3(d[0], d[1], d[2]).multiplyScalar(GRID * 0.3));
+    if (!n) return base;
+    let p = n.posw, d = DIRS[n.dirw] || [0, 0, 0];
+    if (comp._grid) { p = toWorld(comp._grid, p); d = dirToWorld(comp._grid, d); }
+    return toV(p).add(new THREE.Vector3(d[0], d[1], d[2]).multiplyScalar(GRID * 0.3));
   }
 
   syncLinks(creation, vi, selectedLink) {
@@ -411,7 +417,7 @@ export class Viewport {
     const lg = this.groups.links;
     for (const ch of [...lg.children]) { lg.remove(ch); disposeTree(ch); }
     const palette = this.ctx.palette();
-    const byId = new Map(creation.parts(v).map((c) => [c.id, c]));
+    const byId = new Map(creation.allParts(v).map((c) => [c.id, c]));
     const segs = [];
     for (const [kind, info] of Object.entries(LINK_KINDS)) {
       (v[info.save] || []).forEach((l, li) => {
@@ -449,7 +455,7 @@ export class Viewport {
     this.clearOverlay('markers');
     const v = creation.vehicles[vi];
     const list = [];
-    for (const c of creation.parts(v)) {
+    for (const c of creation.allParts(v)) {
       const def = this.ctx.catalog.get(c._did);
       if (!def || !def.logic.length) continue;
       for (const n of def.logic) {
@@ -527,32 +533,53 @@ export class Viewport {
   }
 
   // ---------- selection box
+  // outline box of one part (turned with its plate for parts on angled plates)
+  _partBox(c, color, fill) {
+    const def = this.ctx.catalog.get(c._did) || this.ctx.catalog.unknown(c._did);
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+    for (const cc of placedGeometry(def, c).cells) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], cc[a]); hi[a] = Math.max(hi[a], cc[a]); }
+    const holder = new THREE.Group();
+    if (c._grid) {
+      const o0 = toWorld(c._grid, [0, 0, 0]), ax = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((e) => toWorld(c._grid, e).map((x, i) => x - o0[i]));
+      holder.matrixAutoUpdate = false;
+      holder.matrix.set(ax[0][0], ax[1][0], ax[2][0], o0[0] * GRID, ax[0][1], ax[1][1], ax[2][1], o0[1] * GRID, ax[0][2], ax[1][2], ax[2][2], o0[2] * GRID, 0, 0, 0, 1);
+    }
+    const b3 = new THREE.Box3(new THREE.Vector3(lo[0] - 0.5, lo[1] - 0.5, lo[2] - 0.5).multiplyScalar(GRID), new THREE.Vector3(hi[0] + 0.5, hi[1] + 0.5, hi[2] + 0.5).multiplyScalar(GRID));
+    const bh = new THREE.Box3Helper(b3, color); bh.material.depthTest = false; bh.material.transparent = true; bh.material.opacity = fill > 0.05 ? 1 : 0.6; bh.renderOrder = 12;
+    holder.add(bh);
+    if (fill) {
+      const sz = b3.getSize(new THREE.Vector3());
+      const fm = new THREE.Mesh(new THREE.BoxGeometry(sz.x, sz.y, sz.z), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: fill, depthWrite: false }));
+      fm.position.copy(b3.getCenter(new THREE.Vector3()));
+      holder.add(fm);
+    }
+    return holder;
+  }
+
   showSelection(creation, vi, ids, color = 0xffc83d) {
     const sg = this.groups.select;
     for (const ch of [...sg.children]) { sg.remove(ch); disposeTree(ch); }
     const v = creation.vehicles[vi];
-    const byId = new Map(creation.parts(v).map((c) => [c.id, c]));
-    for (const id of ids) {
-      const c = byId.get(id); if (!c) continue;
-      const def = this.ctx.catalog.get(c._did) || this.ctx.catalog.unknown(c._did);
-      const cells = placedGeometry(def, c).cells;
-      const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
-      for (const cc of cells) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], cc[a]); hi[a] = Math.max(hi[a], cc[a]); }
-      const size = new THREE.Vector3((hi[0] - lo[0] + 1) * GRID, (hi[1] - lo[1] + 1) * GRID, (hi[2] - lo[2] + 1) * GRID);
-      const box = new THREE.Box3Helper(new THREE.Box3(toV(lo).subScalar(GRID / 2), toV(hi).addScalar(GRID / 2)), color);
-      box.material.depthTest = false; box.material.transparent = true; box.renderOrder = 12;
-      sg.add(box);
-      const fillMesh = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.08, depthWrite: false }));
-      fillMesh.position.copy(toV(lo).add(toV(hi)).multiplyScalar(0.5));
-      sg.add(fillMesh);
-    }
+    const byId = new Map(creation.allParts(v).map((c) => [c.id, c]));
+    for (const id of ids) { const c = byId.get(id); if (c) sg.add(this._partBox(c, color, 0.08)); }
+    this.dirty = true;
+  }
+
+  // faint outline on the part under the mouse
+  showHover(creation, vi, id) {
+    if (this._hoverId === id) return;
+    this._hoverId = id;
+    const hg = this.groups.hover;
+    for (const ch of [...hg.children]) { hg.remove(ch); disposeTree(ch); }
+    const c = id != null && creation.allParts(creation.vehicles[vi]).find((x) => x.id === id);
+    if (c) hg.add(this._partBox(c, 0xffffff, 0.04));
     this.dirty = true;
   }
 
   // ---------- ghost (placement preview)
   async setGhost(def, comp, ok) {
     const gg = this.groups.ghost;
-    const sig = def ? def.id + '|' + JSON.stringify([comp.pos, comp.rot, comp.ext, comp.colors]) + ok : '';
+    const sig = def ? def.id + '|' + JSON.stringify([comp.pos, comp.rot, comp.ext, comp.colors, comp._grid && [comp._grid.origin, comp._grid.dir]]) + ok : '';
     if (sig === this._ghostSig) return;
     this._ghostSig = sig;
     const token = (this._ghostToken = (this._ghostToken || 0) + 1);
@@ -585,6 +612,19 @@ export class Viewport {
 
   // grid ray march: first occupied cell (part or frame), with the face normal; else the floor
   pick(clientX, clientY, opts = {}) {
+    const r = this._pickGrid(clientX, clientY, opts);
+    if (opts.ignoreParts || !this.layers.parts || !this.subObjs || !this.subObjs.length) return r;
+    const rc = this.ray(clientX, clientY);
+    const hits = rc.intersectObjects(this.subObjs, true).filter((x) => !(opts.skip && opts.skip.has(x.object.userData.compId)));
+    if (!hits.length) return r;
+    const hh = hits[0], tCells = hh.distance / GRID;
+    if (r && r.t < tCells - 0.3) return r;
+    const n = hh.face ? hh.face.normal.clone().transformDirection(hh.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
+    const p = hh.point.clone().divideScalar(GRID);
+    return { cell: [Math.round(p.x), Math.round(p.y), Math.round(p.z)], normal: [Math.round(n.x), Math.round(n.y), Math.round(n.z)], normalF: [n.x, n.y, n.z], compId: hh.object.userData.compId, sub: true, point: hh.point, pointCells: [p.x, p.y, p.z], t: tCells };
+  }
+
+  _pickGrid(clientX, clientY, opts = {}) {
     const rc = this.ray(clientX, clientY);
     const o = rc.ray.origin.clone().divideScalar(GRID), d = rc.ray.direction.clone();
     let x = Math.floor(o.x + 0.5), y = Math.floor(o.y + 0.5), z = Math.floor(o.z + 0.5);

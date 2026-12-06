@@ -22,7 +22,10 @@ workshop vehicle editor. Source: `vehiclebuilder/`.
 | Saved creations load in game | likely (same format, not yet tested in game) |
 | Default MC name of an unnamed part = name with non-letters as `_` | likely (from saves) |
 | `bool` / `string` MC variable value types | unproven |
-| Tyre models on wheels, editing parts on angled plates | not done |
+| Tyre models on wheels (item mesh on the hub) | likely (matches thumbnails) |
+| Angled plate grids: `{origin, dir}`, axes y = dir, x = y × up, z = x × y; one grid per plane, origin nearest the world origin | proven (rebuilds all 51 grids in 4 saves) |
+| Angled parts drawn half a strut out from the plate | likely |
+| Placing, moving, turning, mirroring parts on angled plates | done, not yet tested in game |
 
 ## Develop
 ```
