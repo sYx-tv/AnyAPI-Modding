@@ -51,7 +51,10 @@ export class MeshLib {
         base[v * 3] = lin(n.col[v * 3]); base[v * 3 + 1] = lin(n.col[v * 3 + 1]); base[v * 3 + 2] = lin(n.col[v * 3 + 2]);
       }
       g.setAttribute('color', new THREE.BufferAttribute(base.slice(), 3));
-      g.setIndex(new THREE.BufferAttribute(n.idx, 1));
+      // game meshes wind triangles clockwise (D3D); three.js treats counter-clockwise as the front
+      const idx = n.idx.slice();
+      for (let t = 0; t + 2 < idx.length; t += 3) { const k = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = k; }
+      g.setIndex(new THREE.BufferAttribute(idx, 1));
       if (n.nrm) g.setAttribute('normal', new THREE.BufferAttribute(n.nrm, 3)); else g.computeVertexNormals();
       g.computeBoundingBox(); g.computeBoundingSphere();
       geos.push({ geo: g, base, slots });

@@ -11,6 +11,9 @@ const CAT_COLORS = {
   hydraulic: 0xb36b3c, light: 0xf2e6a0, sound: 0x8c6d9e, radio: 0x6d8c9e, aircraft: 0xa0a8b0, weapon: 0x555b52,
   storage: 0x8a6d4a, furniture: 0x7c6a58, building: 0x8c8c8c, miscellaneous: 0x888888,
 };
+// colours the game uses when a strut or link has none saved (matched to the game's own creation thumbnails)
+const STRUT_DEFAULT_COLOR = 77;
+const LINK_DEFAULT_COLOR = 0;
 export const NODE_TYPE_COLORS = {
   mechanical_out: 0xff8a3d, mechanical_in: 0xffc23d, electric: 0xff4b4b, data: 0x3ddc84, liquid: 0x3da5ff, gas: 0xd0d6dc,
   belt: 0xb07cff, belt_track: 0xb07cff, belt_track_narrow: 0xb07cff, belt_track_wide: 0xb07cff, hydraulic: 0xff7ad9, hydraulic_base: 0xff7ad9,
@@ -25,8 +28,8 @@ export class Viewport {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     container.appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.02, 2000);
@@ -317,17 +320,18 @@ export class Viewport {
     // struts
     const edges = v.edges.filter((e) => N.has(e.n0) && N.has(e.n1));
     if (edges.length) {
-      const cyl = new THREE.CylinderGeometry(1, 1, 1, 8, 1);
-      const inst = new THREE.InstancedMesh(cyl, new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.3 }), edges.length);
+      // struts are square beams about one grid cell thick, like in game
+      const cyl = new THREE.CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2, 1, 4, 1); cyl.rotateY(Math.PI / 4);
+      const inst = new THREE.InstancedMesh(cyl, new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.15 }), edges.length);
       const up = new THREE.Vector3(0, 1, 0), m = new THREE.Matrix4(), q = new THREE.Quaternion();
       edges.forEach((e, i) => {
         const a = toV(N.get(e.n0)), b = toV(N.get(e.n1));
         const d = b.clone().sub(a), len = d.length();
         q.setFromUnitVectors(up, d.clone().normalize());
-        const r = GRID * 0.16;
-        m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len, r));
+        const r = GRID * 0.85;
+        m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(r, len + r, r));
         inst.setMatrixAt(i, m);
-        inst.setColorAt(i, colOf(e.col ?? 79, 0x6b7480));
+        inst.setColorAt(i, colOf(e.col ?? STRUT_DEFAULT_COLOR, 0x8c979c));
         for (const c of rasterLine(N.get(e.n0), N.get(e.n1))) { const k = key(c); if (!this.frameOcc.has(k)) this.frameOcc.set(k, { edge: i }); }
       });
       inst.userData.kind = 'edges';
@@ -414,11 +418,11 @@ export class Viewport {
         const a = byId.get(l.p0 && l.p0.comp), b = byId.get(l.p1 && l.p1.comp);
         if (!a || !b) return;
         const pts = [this.nodeWorld(creation, vi, a, l.p0.pos), ...(l.points || []).map(toV), this.nodeWorld(creation, vi, b, l.p1.pos)];
-        const p = palette[l.color ?? info.color ?? -1];
+        const p = palette[l.color ?? LINK_DEFAULT_COLOR];
         let col = p ? new THREE.Color(lin(p[0]), lin(p[1]), lin(p[2])) : new THREE.Color(kind === 'belt' ? 0x222222 : 0x888888);
         const sel = selectedLink && selectedLink.save === info.save && selectedLink.index === li;
         if (sel) col = new THREE.Color(0xffe066);
-        const r = { mechanical: 0.07, electric: 0.06, data: 0.05, liquid: 0.11, gas: 0.13, belt: 0.09 }[kind] * GRID * (sel ? 1.6 : 1);
+        const r = { mechanical: 0.22, electric: 0.14, data: 0.12, liquid: 0.3, gas: 0.34, belt: 0.25 }[kind] * GRID * (sel ? 1.4 : 1);
         for (let i = 0; i + 1 < pts.length; i++) segs.push({ a: pts[i], b: pts[i + 1], r, col, link: { save: info.save, index: li } });
       });
     }
