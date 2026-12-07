@@ -123,6 +123,11 @@ const api = {
     fs.writeFileSync(p('.meta'), meta);
     return { ok: true, path: p('.data'), backup };
   },
+  statCreation: (name) => {
+    const { creationsDir } = detect();
+    if (!validName(name)) return null;
+    try { const st = fs.statSync(path.join(creationsDir, name + '.data')); return { mtime: st.mtimeMs, size: st.size }; } catch { return null; }
+  },
   deleteCreation: () => ({ ok: false, error: 'not supported' }),
 };
 

@@ -130,13 +130,41 @@ function nextFreeName(base) {
 function loadDoc(text, name, savedName, dirty) {
   try { S.cr = Creation.fromJSON(text); } catch (e) { toast('That file is not a creation: ' + e.message, 'err', 6000); return; }
   S.vi = biggestVehicle(); S.sel.clear(); S.selLink = null; S.selNodes = [];
-  S.docName = name; S.savedName = savedName;
+  S.docName = name; S.savedName = savedName; liveStamp = null;
   S.history = []; S.hIndex = -1;
   commit('Open', true);
   S.dirty = !!dirty;
   updateTitle();
   frameAll();
 }
+
+// live link: when the open creation's file changes on disk (another program, or Claude editing it),
+// reload it in place and keep the camera, so you can watch a build being made
+let liveStamp = null;
+async function noteSaved() { if (S.savedName) liveStamp = await api.statCreation(S.savedName).catch(() => null); }
+async function livePoll() {
+  if (!S.savedName || livePoll.busy) return;
+  livePoll.busy = true;
+  try {
+    const st = await api.statCreation(S.savedName);
+    if (!st) return;
+    if (!liveStamp) { liveStamp = st; return; }
+    if (st.mtime === liveStamp.mtime && st.size === liveStamp.size) return;
+    liveStamp = st;
+    if (S.dirty) { toast(`"${S.savedName}" changed on disk. Save or undo your edits to see the new version.`, 'warn', 5000); return; }
+    const r = await api.readCreation(S.savedName, false);
+    let cr; try { cr = Creation.fromJSON(r.data); } catch { return; } // half-written file: next poll
+    const V = S.view, cam = { t: V.target.clone(), o: { ...V.orbit } };
+    const vi = Math.min(S.vi, cr.vehicles.length - 1);
+    S.cr = cr; S.vi = vi < 0 ? 0 : vi;
+    S.sel = new Set([...S.sel].filter((id) => S.cr.allParts(vehicle()).some((c) => c.id === id))); S.selLink = null; S.selNodes = [];
+    commit('Live update', true);
+    S.dirty = false; updateTitle();
+    V.target.copy(cam.t); Object.assign(V.orbit, cam.o); V.dirty = true;
+    $('#stMsg').textContent = 'Live update ' + new Date().toLocaleTimeString();
+  } catch { /* file busy */ } finally { livePoll.busy = false; }
+}
+setInterval(livePoll, 700);
 
 function biggestVehicle() {
   let best = 0, bn = -1;
@@ -1287,6 +1315,7 @@ async function save(asNew) {
   }
   if (!r.ok) { toast('Could not save: ' + (r.error || 'unknown error'), 'err', 6000); return; }
   S.docName = name; S.savedName = name; S.dirty = false;
+  await noteSaved();
   creationNames.add(name);
   localStorage.removeItem('vb-autosave');
   updateTitle();
