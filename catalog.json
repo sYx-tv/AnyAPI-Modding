@@ -274,14 +274,14 @@
     {
       "Id": "anyperformance",
       "Name": "AnyPerformance",
-      "Version": "0.1.4",
-      "Revision": 4,
+      "Version": "1.0.0",
+      "Revision": 5,
       "MinimumApi": 49,
-      "Description": "Fixes the world slowing down and then rushing to catch up (including the stall when new terrain fills its wrecks with loot), updates the items in far-away parked vehicles less often for more FPS, and logs what causes stutters. Standalone mod, not part of a bundle. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyPerformance-0.1.4.zip",
-      "Sha256": "be8a0e1ae807ba477f823bdd1cd0e80b2dc0a92ea0816484445b9815edee8ecc",
+      "Description": "Smoother play, solo and co-op. Keeps the world from slowing down and rushing to catch up, spreads out heavy town loading, fills wreck loot far faster, updates distant parked vehicles and interaction prompts less often for more FPS, lets the host ride out short hitches without freezing everyone, and logs what causes stutters. Every option is in Settings > AnyPerformance. Standalone mod. Anymaker 0.2.0 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08/AnyPerformance-1.0.0.zip",
+      "Sha256": "9f80dfae42409f28fa3d1d9a0e29fb35dd1d6c69b3fc22f0222e2f0f2715dd2e",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyPerformance.dll": "d9ea6efb554d5b406b06a77f552b3477f5d6e48b425b110f0d428746eac129fc"
+        "AnyAPI and Modding/mods/AnyPerformance.dll": "eba79ee165e1b1c2e7bd7700b5bd80ff5805a5b61cc395c37b2cfe6ae0599e9d"
       },
       "GameBuilds": [
         {
@@ -379,14 +379,14 @@
     {
       "Id": "anyvehicleoverhaul",
       "Name": "AnyVehicleOverhaul",
-      "Version": "2.1.0",
-      "Revision": 2,
+      "Version": "2.1.1",
+      "Revision": 3,
       "MinimumApi": 49,
       "Description": "Every vehicle part mod in one: turbochargers and belt-driven superchargers with blow-off valves, wastegate, antilag and launch control, oil ports, air filters, intercoolers, a Dyno sensor and a 1-4 rotor rotary engine (AnyEngineParts); EngineSound's generated engine sounds; the GPS Sensor part; AnyMoto's motorcycle fork, swingarm, seat, handlebars and Lean Assist; AnyCVT's belt CVTs for the small, medium and large engine; and race wheels, drag slicks and drag front runners with more grip. Replaces AnyEngineParts, AnyMoto and AnyCVT; saves, settings and keybinds carry over. Each piece can be switched off in Mod Settings. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.11.10/AnyVehicleOverhaul-2.1.0.zip",
-      "Sha256": "3dfedc86c972ebe23015bc47b23f26d92e3d36eb47ad128eb7d63eaf42e1f7a7",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08/AnyVehicleOverhaul-2.1.1.zip",
+      "Sha256": "c303d89d396ee3d8ab31e960e137e3a8188bdb48d1fb1ccfbf4ac95d22fb8f23",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyVehicleOverhaul.dll": "4176af821e52902b804808f406c3ab080ce4af74895d1f4adad77de115640b03"
+        "AnyAPI and Modding/mods/AnyVehicleOverhaul.dll": "dbef5f08904fce2f253011e83ac143fce86e4336d9f24ddd76ab4e36ce6dc094"
       },
       "GameBuilds": [
         {
@@ -415,6 +415,27 @@
       "Sha256": "23d1931648f90b92f610394b5674fd577629068636493a308bbe9cceb6566c6d",
       "FileHashes": {
         "AnyAPI and Modding/mods/AnyLaser.dll": "79787875cd789f0f2c50a1a2e1cf43a94b2c8b7d778b7667b1009caa62145714"
+      },
+      "GameBuilds": [
+        {
+          "Version": "0.2.0",
+          "SteamBuild": 26328453,
+          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
+          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+        }
+      ]
+    },
+    {
+      "Id": "anyaeronautics",
+      "Name": "AnyAeronautics",
+      "Version": "1.0.0",
+      "Revision": 1,
+      "MinimumApi": 49,
+      "Description": "Planes for Anymaker: Cone and Fighter thrust nozzles that bolt behind the stock Jet Engine and actually push (thrust follows the fuel it burns, with thrust and spool on a data port), plus the Trailing Link Gear in Small, Medium and Large with steering, brakes, drive, and spring and damping in the Properties tool. Standalone mod. Anymaker 0.2.0 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08/AnyAeronautics-1.0.0.zip",
+      "Sha256": "1ed3f5819bdab46cb01ccdc83e6352b2964a0e9c7a1be6c3e6e3246951c10b6e",
+      "FileHashes": {
+        "AnyAPI and Modding/mods/AnyAeronautics.dll": "45f41647caaa16c104f44d594c1d5ba1dfea8b441e82c663a2c3b11977f563b8"
       },
       "GameBuilds": [
         {
