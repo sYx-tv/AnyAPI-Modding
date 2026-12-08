@@ -10,6 +10,7 @@ were at the time. For what is current, see
 
 | Published | Release | Notes | Contents | Evidence |
 | --- | --- | --- | --- | --- |
+| 2026-12-08 | [mods-2026.12.08](https://github.com/sYx-tv/AnyAPI-Modding/releases/tag/mods-2026.12.08) | AnyPerformance 1.0.0, AnyAeronautics 1.0.0 | AnyPerformance 1.0.0: fast loot fitting, distant vehicles, interaction prompts every 3rd frame, host lag hold, spread town loading, server load range; new AnyAeronautics 1.0.0: Cone and Fighter thrust nozzles and the Trailing Link Gear | |
 | 2026-11-10 | [mods-2026.11.10](https://github.com/sYx-tv/AnyAPI-Modding/releases/tag/mods-2026.11.10) | [AnyVehicleOverhaul 2.1.0](anyvehicleoverhaul-2.1.0.md), [AnyLaser 0.1.0](anylaser-0.1.0.md) | AVO 2.1.0: race and drag wheels, mirrored headers, co-op Dyno/ECU, twin screw fix; new AnyLaser 0.1.0: Laser Block and Laser Sensor | |
 | 2026-11-07 | [mods-2026.11.07](https://github.com/sYx-tv/AnyAPI-Modding/releases/tag/mods-2026.11.07) | [AnyVehicleOverhaul 2.0.0](anyvehicleoverhaul-2.0.0.md) | New AnyVehicleOverhaul 2.0.0: AnyEngineParts, AnyMoto, AnyCVT, EngineSound and GpsPart merged into one mod (includes the AnyMoto 0.0.4 seat crash fix), plus ECU, exhaust parts, headers and new turbos | |
 | 2026-10-31 | [mods-2026.10.31](https://github.com/sYx-tv/AnyAPI-Modding/releases/tag/mods-2026.10.31) | [AnyEngineParts 1.0.6](anyengineparts-1.0.6.md) | Crash fix: removing turbos, superchargers or rotaries, or engine sounds stopping, crashed the game on 0.2.0 (AnyEngineParts 1.0.6, EngineSound 0.4.3) | |
