@@ -68,6 +68,34 @@ added), the mod answers two cases itself: an item that can never go in a contain
 (either way round) as one that already found no place in that container. Every 30 s the log shows
 `Fast furniture loot: N placement searches answered from memory, M run (P% saved)`.
 
+## Fast loot fitting
+
+Even with the answers above, one town wreck still ran 8,000 to 12,500 placement searches, each asking the game about
+every slot, and each of those walks every item already in the container: 150 to 280 ms in one server tick. With
+**Fast loot fitting** on, the mod keeps its own map of each container while one wreck fills. The first search in a
+container runs as in the game while the mod watches its answers; when every slot said yes, the container is proven
+empty. From then on every item the game stores there is marked on the map, and later searches are answered from it:
+straight first, turned only when nothing fits straight, as the game does. The map can only miss items, never invent
+them, so "nothing fits" from it is always right, and each spot it picks is checked once with the game's own fit check
+before use. A failed check hands that container back to the game. The spot is picked with the mod's own random
+numbers, so loot lies in different spots than it would have. Every 30 s the log shows `Fast loot fitting: N loot
+spots picked by the mod, M searched by the game (P% saved)`.
+
+## Distant vehicles
+
+Every loaded vehicle (wrecks, parked cars, player builds) updates on every frame: its position from the network, belts,
+every moving part, paint and buoyancy. In the December profiling run that was 3.3 ms of a 14 ms frame. With
+**Distant vehicles** on, a vehicle more than 60 m from you that has not moved updates every 4th frame, with the
+skipped time added to its next update. One that starts moving is caught on its next update and runs every frame from
+then on. This is client side, so it helps every player, host or joiner. Every 30 s the log shows
+`Distant vehicles: N vehicle updates, M skipped (P% saved)`.
+
+## Interaction prompts every 3rd frame
+
+Finding what the crosshair is on casts rays into vehicles, items, creatures and ropes every frame (0.7 to 1.7 ms).
+With this setting on, that search runs every 3rd frame. Pressing, holding and releasing E still run every frame on the
+last thing found, so a prompt can show up to two frames late. Client side, every player.
+
 ## Fast navmesh cleanup
 
 When a terrain tile unloads, the server checks every navmesh cell around it, about 8,300 of them, and each check
@@ -101,6 +129,37 @@ player is updated on one tick in 8. Player positions are the ones the server str
 (`item_floor_container.replicate_stream`), so joiners count too; with no player position known every item runs. Item
 physics is untouched. Timers on far items (a burning flare, a light's battery) run slower while nobody is near. Every
 30 s the log shows `Distant loose items: N item updates, S skipped (P% saved), F far ones run, X with no player position`.
+
+## Host lag holds the server
+
+The game's server loop (`server_tick`) skips `server.tick` while the host's own client is more than 4 server ticks
+behind, so one hitch on the host (spawning a vehicle builds its model, a town's meshes load) stops the world for every
+player. **Host lag holds the server** raises that limit: Relaxed lets the host fall 15 ticks (0.25 s) behind, Loose 45
+(0.75 s), before the server waits; the host's view catches up afterwards. The log shows `Host hold: the server keeps
+running until the host is N ticks behind`.
+
+## Spread town loading
+
+`environment_tile_container.tick_loading` integrates one finished tile task per server tick
+(`environment_tile_task.integrate`: physics bodies, then buildings, wrecks and other objects) and retries next tick
+while it returns false. In towns these come back to back at tens of milliseconds each. With **Spread town loading** on,
+every millisecond a tile takes over 6 ms is paid back at 10 ms a tick before the next tile runs (at most 4 ticks in a
+row), so the world keeps ticking while a town loads. Every 30 s the log shows `Spread town loading: N tile pieces
+loaded (slowest S ms), W ticks given to the world in between`.
+
+## Fast bunker checks
+
+Every loose item asks `server_scene.dungeon_manager.is_pos_inside_dungeon` for its position each time it updates,
+almost always for the same spot. With **Fast bunker checks** on, the answer is remembered per 1/8 m cell for one second
+(and dropped whenever the bunker manager changes). Every 30 s the log shows `Fast bunker checks: N answered from
+memory, M asked the game (P% saved)`.
+
+## Server load range
+
+`environment_tile_container.tick_loading` loads the world around each player at three detail levels. **Server load
+range** scales the range it asks for (100%, 85% or 70%), so fewer tiles, buildings, creatures and wrecks are loaded
+around each player. Other callers keep the game's range. Driving fast at a lower range can reach ground that is not
+loaded yet. The log shows each range the game asks for once: `Server load range: the game asks for tiles within N m`.
 
 ## Frame hitches
 
@@ -179,8 +238,15 @@ With [AnyHelpers](helpers.md) installed, **Settings → AnyPerformance** has:
 | Spread wreck loot | On | Fills wrecks on newly loaded terrain a few at a time, as above |
 | Wreck loot per tick (ms) | 8 | How long Spread wreck loot may fill wrecks each server tick (2 to 30). Higher fills more wrecks at once. Applies at once |
 | Fast furniture loot | On | Remembers which loot items do not fit in a wreck's furniture while it fills, as below |
+| Fast loot fitting | On | Fits wreck loot from the mod's own map of each container, as below |
+| Distant vehicles | On | Still vehicles over 60 m away update every 4th frame, as below |
+| Interaction prompts every 3rd frame | On | The crosshair search runs every 3rd frame, as below |
 | Fast navmesh cleanup | On | Answers the game's check of empty navmesh cells around unloading terrain itself, as below |
 | Distant container items | On | Parked vehicles over 50 m away update the items in their containers every 8th frame, as below |
+| Host lag holds the server | Relaxed | How far the host may fall behind before the server waits for it, as below |
+| Spread town loading | On | Gives the world normal ticks between heavy tile loads, as below |
+| Fast bunker checks | On | Remembers inside-bunker answers for a second, as below |
+| Server load range | 100% | How far around each player the server loads the world, as below |
 | Fast water checks | On | Answers "inside a boat's volume?" itself for points nowhere near one, as below |
 | Distant loose items | On | Loot on the ground over 100 m from every player updates every 8th server tick, as below |
 | Profiler (for testing) | Off | Samples where the main and server threads spend their time, as below |
@@ -201,6 +267,10 @@ server threads every 2 ms for a few microseconds, copies the top of the stack an
 Game logic functions are placed in memory at run time, so the log names them by size and first bytes.
 `native/tools/map_profile.py <log> <game.gcl>` turns those into function names offline (add `--db` with the SDK
 reference's `sdk_index.sqlite` to name game.exe natives too). It costs about 1% of one core while on.
+
+A single long frame (120 ms or more) or server tick (60 ms or more) is also logged on its own, from the samples taken
+inside it, as `Profile freezemain ...` or `Profile freezeserver ...` (up to 60 per session). These name what a short
+freeze such as opening a menu was doing, which the two-minute report averages away. Use `map_profile.py --all`.
 
 ## Limits
 

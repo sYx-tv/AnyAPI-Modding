@@ -8,8 +8,17 @@
 // native/tools/map_profile.py turns into names with the game's game.gcl; game.exe and other modules by name and offset.
 // Nothing is allocated, logged or looked up while a thread is paused.
 
-constexpr int kProfileIntervalMs = 2, kProfileReportSeconds = 120, kProfileTop = 25, kProfileDepth = 64;
+constexpr int kProfileIntervalMs = 2, kProfileReportSeconds = 120, kProfileTop = 40, kProfileDepth = 64;
 constexpr size_t kStackCopy = 128 * 1024, kStackSlack = 64 * 1024;
+
+// Freeze snapshots: the last second of each thread's samples is kept with its whole call stack, and when a frame or a
+// server tick runs long (kSpikeMainMs / kSpikeServerMs) the samples taken inside it are logged on their own, so a
+// single 200 ms freeze (opening a menu) is named instead of being lost in the two-minute report.
+constexpr int kSpikeRing = 512, kSpikeDepth = 48, kSpikeTop = 16, kMaxSpikeLogs = 60;
+constexpr double kSpikeMainMs = 120, kSpikeServerMs = 60;
+struct SpikeSample { double t; int n; uint64_t key[kSpikeDepth]; uint32_t code[kSpikeDepth]; };
+struct SpikeRequest { std::atomic<double> start{0}, end{0}; std::atomic<int> pending{0}; };
+int g_spike_logs;
 
 struct ProfiledThread {
     const char* name;
@@ -18,8 +27,20 @@ struct ProfiledThread {
     uint64_t stack_base = 0;      // highest address of the thread's stack (TEB StackBase)
     uint32_t samples = 0;
     SampleTable table;
+    SpikeSample* ring = nullptr;  // kSpikeRing samples, newest at ring_next - 1
+    uint32_t ring_next = 0;
+    SpikeRequest spike;
 };
-ProfiledThread g_prof_main{"main"}, g_prof_server{"server"};
+ProfiledThread g_prof_main{"main"}, g_prof_server{"server"}, g_prof_render{"render"};
+SpikeSample g_ring_main[kSpikeRing], g_ring_server[kSpikeRing];
+SampleTable g_spike_table;
+
+// A frame or server tick from start to end (now_ms) ran long: log what the thread was doing in it. Any thread.
+void request_spike(ProfiledThread& t, double start, double end) {
+    if (!g_profiler || g_spike_logs >= kMaxSpikeLogs || t.spike.pending.load(std::memory_order_acquire)) return;
+    t.spike.start.store(start, std::memory_order_relaxed); t.spike.end.store(end, std::memory_order_relaxed);
+    t.spike.pending.store(1, std::memory_order_release);
+}
 alignas(16) uint8_t g_stack_copy[kStackCopy + kStackSlack];   // slack: unwind reads past a short copy stay in bounds
 
 using nt_query_thread_t = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
@@ -59,7 +80,7 @@ void sample(ProfiledThread& t) {
     CONTEXT c = ctx;
     c.Rsp = copy;
     if (in_real(c.Rbp)) c.Rbp = copy + (c.Rbp - real);
-    uint64_t seen[kProfileDepth]; int nseen = 0;
+    uint64_t seen[kProfileDepth]; uint32_t seen_code[kProfileDepth]; int nseen = 0;
     for (int depth = 0; depth < kProfileDepth && c.Rip; ++depth) {
         DWORD64 image = 0;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &image, nullptr);
@@ -68,7 +89,7 @@ void sample(ProfiledThread& t) {
         if (depth == 0) t.table.add_self(key, code);
         bool dup = false;
         for (int i = 0; i < nseen; ++i) dup |= seen[i] == key;
-        if (!dup) { t.table.add_total(key, code); seen[nseen++] = key; }
+        if (!dup) { t.table.add_total(key, code); seen_code[nseen] = code; seen[nseen++] = key; }
         if (!fn) {   // a leaf without unwind data: its return address is on top of the stack
             if (depth || !in_copy(c.Rsp)) break;
             c.Rip = *reinterpret_cast<uint64_t*>(c.Rsp); c.Rsp += 8;
@@ -78,6 +99,43 @@ void sample(ProfiledThread& t) {
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, fn, &c, &handler, &frame, nullptr);
         if (in_real(c.Rbp)) c.Rbp = copy + (c.Rbp - real);
         if (!in_copy(c.Rsp)) break;   // walked off the copied part of the stack
+    }
+    if (t.ring && nseen) {
+        SpikeSample& r = t.ring[t.ring_next++ % kSpikeRing];
+        r.t = now_ms(); r.n = std::min(nseen, kSpikeDepth);
+        for (int i = 0; i < r.n; ++i) { r.key[i] = seen[i]; r.code[i] = seen_code[i]; }
+    }
+}
+
+void describe_code(char* out, size_t cap, uint64_t key, uint32_t code);
+
+// Logs the samples of one long frame or tick, in the profile report's format ("Profile freeze-<thread> ...").
+void report_spike(ProfiledThread& t) {
+    double start = t.spike.start.load(std::memory_order_relaxed), end = t.spike.end.load(std::memory_order_relaxed);
+    g_spike_table.clear();
+    int n = 0;
+    for (int i = 0; i < kSpikeRing; ++i) {
+        const SpikeSample& r = t.ring[i];
+        if (!r.n || r.t < start || r.t > end + kProfileIntervalMs) continue;
+        g_spike_table.add_self(r.key[0], r.code[0]);
+        for (int k = 0; k < r.n; ++k) g_spike_table.add_total(r.key[k], r.code[k]);
+        ++n;
+    }
+    t.spike.pending.store(0, std::memory_order_release);
+    if (n < 5) return;
+    ++g_spike_logs;
+    log(0, "Profile freeze%s thread: %d samples in 0 s (one %.0f ms %s, every %d ms)", t.name, n, end - start,
+        &t == &g_prof_main ? "frame" : "server tick", kProfileIntervalMs);
+    int idx[kSpikeTop];
+    for (int pass = 0; pass < 2; ++pass) {
+        int m = g_spike_table.top(idx, kSpikeTop, pass == 1);
+        for (int i = 0; i < m; ++i) {
+            char what[200];
+            int k = idx[i];
+            describe_code(what, sizeof what, g_spike_table.key[k], g_spike_table.extra[k]);
+            log(0, "Profile freeze%s %s #%d: self %.1f%% total %.1f%% | %s", t.name, pass ? "total" : "self", i + 1,
+                100.0 * g_spike_table.self[k] / n, 100.0 * g_spike_table.total[k] / n, what);
+        }
     }
 }
 
@@ -119,24 +177,32 @@ void report_profile(ProfiledThread& t, double seconds) {
 
 void profiler_thread() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    g_prof_main.ring = g_ring_main; g_prof_server.ring = g_ring_server;
     double started = now_ms();
     bool was_on = false;
     while (!g_stop) {
         if (!g_profiler) {
-            if (was_on) { g_prof_main.table.clear(); g_prof_main.samples = 0; g_prof_server.table.clear(); g_prof_server.samples = 0; }
+            if (was_on) for (ProfiledThread* t : {&g_prof_main, &g_prof_server, &g_prof_render}) { t->table.clear(); t->samples = 0; }
             was_on = false; Sleep(250); continue;
         }
-        if (!was_on) { was_on = true; started = now_ms(); log(0, "Profiler on: sampling the main and server threads every %d ms", kProfileIntervalMs); }
+        if (!was_on) { was_on = true; started = now_ms(); log(0, "Profiler on: sampling the main, server and render threads every %d ms", kProfileIntervalMs); }
         if (open_profiled(g_prof_main, g_main_thread.load())) sample(g_prof_main);
         if (open_profiled(g_prof_server, g_server_thread.load(std::memory_order_relaxed))) sample(g_prof_server);
+        DWORD render = g_render_thread.load(std::memory_order_relaxed);   // the AnyAPI draw callback's thread
+        if (render && render != g_main_thread.load() && open_profiled(g_prof_render, render)) sample(g_prof_render);
         double now = now_ms();
+        for (ProfiledThread* t : {&g_prof_main, &g_prof_server})
+            if (t->spike.pending.load(std::memory_order_acquire) && now > t->spike.end.load(std::memory_order_relaxed) + 2 * kProfileIntervalMs)
+                report_spike(*t);
         if (now - started >= kProfileReportSeconds * 1000.0) {
             report_profile(g_prof_main, (now - started) / 1000.0);
             report_profile(g_prof_server, (now - started) / 1000.0);
+            report_profile(g_prof_render, (now - started) / 1000.0);
             started = now;
         }
         Sleep(kProfileIntervalMs);
     }
     if (g_prof_main.handle) CloseHandle(g_prof_main.handle);
     if (g_prof_server.handle) CloseHandle(g_prof_server.handle);
+    if (g_prof_render.handle) CloseHandle(g_prof_render.handle);
 }
