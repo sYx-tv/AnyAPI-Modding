@@ -68,6 +68,34 @@ added), the mod answers two cases itself: an item that can never go in a contain
 (either way round) as one that already found no place in that container. Every 30 s the log shows
 `Fast furniture loot: N placement searches answered from memory, M run (P% saved)`.
 
+## Fast loot fitting
+
+Even with the answers above, one town wreck still ran 8,000 to 12,500 placement searches, each asking the game about
+every slot, and each of those walks every item already in the container: 150 to 280 ms in one server tick. With
+**Fast loot fitting** on, the mod keeps its own map of each container while one wreck fills. The first search in a
+container runs as in the game while the mod watches its answers; when every slot said yes, the container is proven
+empty. From then on every item the game stores there is marked on the map, and later searches are answered from it:
+straight first, turned only when nothing fits straight, as the game does. The map can only miss items, never invent
+them, so "nothing fits" from it is always right, and each spot it picks is checked once with the game's own fit check
+before use. A failed check hands that container back to the game. The spot is picked with the mod's own random
+numbers, so loot lies in different spots than it would have. Every 30 s the log shows `Fast loot fitting: N loot
+spots picked by the mod, M searched by the game (P% saved)`.
+
+## Distant vehicles
+
+Every loaded vehicle (wrecks, parked cars, player builds) updates on every frame: its position from the network, belts,
+every moving part, paint and buoyancy. In the December profiling run that was 3.3 ms of a 14 ms frame. With
+**Distant vehicles** on, a vehicle more than 60 m from you that has not moved updates every 4th frame, with the
+skipped time added to its next update. One that starts moving is caught on its next update and runs every frame from
+then on. This is client side, so it helps every player, host or joiner. Every 30 s the log shows
+`Distant vehicles: N vehicle updates, M skipped (P% saved)`.
+
+## Interaction prompts every 3rd frame
+
+Finding what the crosshair is on casts rays into vehicles, items, creatures and ropes every frame (0.7 to 1.7 ms).
+With this setting on, that search runs every 3rd frame. Pressing, holding and releasing E still run every frame on the
+last thing found, so a prompt can show up to two frames late. Client side, every player.
+
 ## Fast navmesh cleanup
 
 When a terrain tile unloads, the server checks every navmesh cell around it, about 8,300 of them, and each check
@@ -210,6 +238,9 @@ With [AnyHelpers](helpers.md) installed, **Settings → AnyPerformance** has:
 | Spread wreck loot | On | Fills wrecks on newly loaded terrain a few at a time, as above |
 | Wreck loot per tick (ms) | 8 | How long Spread wreck loot may fill wrecks each server tick (2 to 30). Higher fills more wrecks at once. Applies at once |
 | Fast furniture loot | On | Remembers which loot items do not fit in a wreck's furniture while it fills, as below |
+| Fast loot fitting | On | Fits wreck loot from the mod's own map of each container, as below |
+| Distant vehicles | On | Still vehicles over 60 m away update every 4th frame, as below |
+| Interaction prompts every 3rd frame | On | The crosshair search runs every 3rd frame, as below |
 | Fast navmesh cleanup | On | Answers the game's check of empty navmesh cells around unloading terrain itself, as below |
 | Distant container items | On | Parked vehicles over 50 m away update the items in their containers every 8th frame, as below |
 | Host lag holds the server | Relaxed | How far the host may fall behind before the server waits for it, as below |
@@ -236,6 +267,10 @@ server threads every 2 ms for a few microseconds, copies the top of the stack an
 Game logic functions are placed in memory at run time, so the log names them by size and first bytes.
 `native/tools/map_profile.py <log> <game.gcl>` turns those into function names offline (add `--db` with the SDK
 reference's `sdk_index.sqlite` to name game.exe natives too). It costs about 1% of one core while on.
+
+A single long frame (120 ms or more) or server tick (60 ms or more) is also logged on its own, from the samples taken
+inside it, as `Profile freezemain ...` or `Profile freezeserver ...` (up to 60 per session). These name what a short
+freeze such as opening a menu was doing, which the two-minute report averages away. Use `map_profile.py --all`.
 
 ## Limits
 

@@ -50,7 +50,7 @@
 //
 // Autosave waits (up to a minute) while wrecks are still waiting for their loot, so it does not fill them all at once.
 //
-// Settings (AnyHelpers, optional): sim smoothing, precise timer, hitch threshold, FPS overlay, spread wreck loot,
+// Settings (AnyHelpers, optional): sim smoothing, precise timer, hitch threshold, FPS overlay, spread wreck loot, fast loot fitting,
 // profiler, distant container items, fast navmesh cleanup, fast furniture loot, wreck loot per tick, fast water checks.
 //
 // EXPERIMENTAL. Hooks game functions through the experimental SDK (anyperformance_bindings.h): Anymaker 0.1.27 /
@@ -93,7 +93,7 @@ AnyModHostV1 host;
 const AnyGpuDrawV1* gpu;
 const AnyUiStateV1* ui;
 const AnyHelpersSettingsV1* settings;
-uint64_t g_tokens[16], g_settings_revision = ~0ull;
+uint64_t g_tokens[19], g_settings_revision = ~0ull;
 std::atomic<bool> g_stop{false};
 
 // Settings (defaults when AnyHelpers is absent).
@@ -101,7 +101,7 @@ std::atomic<bool> g_precise_timer{true}, g_overlay{false};
 std::atomic<double> g_hitch_ms{50};
 std::atomic<int> g_smoothing{0};         // 0 game, 1 light, 2 strong
 // Test builds for a profiling session keep the profiler on whatever the setting says. False for releases.
-constexpr bool kProfileTestBuild = true;
+constexpr bool kProfileTestBuild = false;
 std::atomic<bool> g_profiler{kProfileTestBuild};      // sampling profiler (anyperformance_profiler.inc)
 bool g_timer_on;                         // timeBeginPeriod(1) is in effect (main thread)
 
@@ -298,6 +298,8 @@ double g_local_pos[3];
 bool g_local_ok;
 uint32_t g_frame_no;
 long long g_inventory_ran, g_inventory_skipped, g_inventory_calls, g_inventory_no_player;
+std::atomic<bool> g_vehicle_lod{true}, g_hover_lod{true};   // fixes 17 and 18 (main thread counters)
+long long g_vehicle_ran, g_vehicle_skipped, g_vehicle_calls, g_hover_ran, g_hover_skipped;
 
 // Fix 5, fast navmesh cleanup: when a terrain tile unloads, the server calls
 // environment_tile_container._try_destroy_navigation_tile for every navmesh cell around it (about 8,300 cells, 56 ms
@@ -356,6 +358,89 @@ bool place_known_fail(const void* inventory, uint64_t component_size, int32_t w,
         if (f.inventory == inventory && f.component_size == component_size &&
             ((w >= f.w && h >= f.h) || (w >= f.h && h >= f.w))) return true;
     return false;
+}
+
+// Fix 15, fast loot fitting (on by default): the placement search above asks inventory.can_store_item_rotated about
+// every cell of the container, and each answer walks every item already in it. A town wreck made 8,000-12,500 such
+// searches and held the server for 150-280 ms (profiling run, 2026-12). Inside one generate_loot_furniture call the
+// mod keeps its own grid of each container instead:
+//  1. The first search in a container runs as in the game, and the mod watches its fit checks. The container is
+//     proven empty when every in-bounds spot said yes for the item (either way round); otherwise it stays with the game.
+//  2. Every item stored in a proven container (store_item_rotated, right after its search) is marked on the grid. The
+//     grid can only miss items, never invent them, so "nothing fits" from the grid is the game's answer too.
+//  3. A spot the grid picks is checked once with the game's own fit check before it is used. A no turns the container
+//     back to the game for the rest of the call, and the search runs as in the game.
+// Same rules as the game (straight first, turned only when nothing fits straight), but the spot is picked by the mod's
+// own random numbers, so a wreck's loot lies in different spots than it would have.
+using can_store_t = void (*)(bool* ret, void* inventory, const int32_t* pos, const int32_t* rot, void* def, void* ignore);
+anymaker::cell_hook h_can_store;
+std::atomic<bool> g_fast_fit{true};
+struct FitGrid {
+    int32_t w = 0, h = 0;
+    int state = 0;                       // 0 probing (the game's search runs), 1 proven, -1 left to the game
+    std::vector<uint8_t> used;           // w*h, 1 = an item stored this call
+};
+std::unordered_map<const void*, FitGrid> g_fit;   // server thread only, cleared around each generate_loot_furniture call
+struct FitProbe { const void* inventory = nullptr; int32_t w = 0, h = 0, cw = 0, ch = 0; int yes[2] = {}, asked = 0; };
+FitProbe g_probe;                        // the game's search being watched (server thread)
+struct LastPlace { const void* inventory = nullptr; int32_t w = 0, h = 0; } g_last_place;
+int g_ignore_mode;                       // how the game passes "no item to ignore": 0 unseen, 1 pointer to null, 2 null, 3 other
+alignas(16) uint8_t g_null_ref[32];
+std::atomic<long long> g_fit_fast{0}, g_fit_game{0}, g_fit_proven{0}, g_fit_unproven{0}, g_fit_check_fail{0};
+uint64_t g_fit_rng = 0x9E3779B97F4A7C15ull;
+uint32_t fit_rand(uint32_t n) {
+    g_fit_rng ^= g_fit_rng << 13; g_fit_rng ^= g_fit_rng >> 7; g_fit_rng ^= g_fit_rng << 17;
+    return uint32_t(g_fit_rng % n);
+}
+void hk_can_store(bool* ret, void* inventory, const int32_t* pos, const int32_t* rot, void* def, void* ignore) {
+    reinterpret_cast<can_store_t>(h_can_store.original)(ret, inventory, pos, rot, def, ignore);
+    if (!g_probe.inventory || inventory != g_probe.inventory || !ret || !pos || !rot) return;
+    if (GetCurrentThreadId() != g_server_thread.load(std::memory_order_relaxed)) return;
+    ++g_probe.asked;
+    if (*ret && (*rot == 0 || *rot == 1)) ++g_probe.yes[*rot];
+    int mode = !ignore ? 2 : (anymaker::readable(ignore, 8) && *static_cast<const uint64_t*>(ignore) == 0) ? 1 : 3;
+    if (g_ignore_mode == 0) g_ignore_mode = mode;
+    else if (g_ignore_mode != mode) g_ignore_mode = 3;
+}
+bool fit_free(const FitGrid& g, int32_t x, int32_t y, int32_t w, int32_t h) {
+    for (int32_t j = y; j < y + h; ++j)
+        for (int32_t i = x; i < x + w; ++i)
+            if (g.used[size_t(j) * size_t(g.w) + size_t(i)]) return false;
+    return true;
+}
+// Picks a spot from the grid. 1 = found (out_pos/out_rot set), 0 = nothing fits, -1 = the game's check said no.
+int fit_pick(FitGrid& g, void* inventory, void* def, int32_t w, int32_t h, int32_t* out_pos, int32_t* out_rot) {
+    static std::vector<uint32_t> spots;
+    for (int32_t r = 0; r < 2; ++r) {
+        int32_t iw = r ? h : w, ih = r ? w : h;
+        spots.clear();
+        for (int32_t y = 0; y + ih <= g.h; ++y)
+            for (int32_t x = 0; x + iw <= g.w; ++x)
+                if (fit_free(g, x, y, iw, ih)) spots.push_back(uint32_t(y) << 16 | uint32_t(x));
+        if (spots.empty()) continue;
+        uint32_t s = spots[fit_rand(uint32_t(spots.size()))];
+        int32_t pos[2] = {int32_t(s & 0xffff), int32_t(s >> 16)}, rot = r;
+        bool ok = false;
+        reinterpret_cast<can_store_t>(h_can_store.original)(&ok, inventory, pos, &rot, def,
+                                                            g_ignore_mode == 1 ? static_cast<void*>(g_null_ref) : nullptr);
+        if (!ok) return -1;
+        out_pos[0] = pos[0]; out_pos[1] = pos[1]; *out_rot = rot;
+        return 1;
+    }
+    return 0;
+}
+void fit_mark(const void* inventory, const int32_t* pos, const int32_t* rot) {
+    auto it = g_fit.find(inventory);
+    if (it == g_fit.end() || it->second.state != 1) return;
+    FitGrid& g = it->second;
+    if (g_last_place.inventory != inventory || !pos || !rot || !anymaker::readable(pos, 8) || !anymaker::readable(rot, 4)) {
+        g.state = -1; return;            // an item of unknown size: the grid can no longer be trusted
+    }
+    int32_t w = (*rot & 1) ? g_last_place.h : g_last_place.w, h = (*rot & 1) ? g_last_place.w : g_last_place.h;
+    if (pos[0] < 0 || pos[1] < 0 || pos[0] + w > g.w || pos[1] + h > g.h) { g.state = -1; return; }
+    for (int32_t j = pos[1]; j < pos[1] + h; ++j)
+        for (int32_t i = pos[0]; i < pos[0] + w; ++i) g.used[size_t(j) * size_t(g.w) + size_t(i)] = 1;
+    g_last_place.inventory = nullptr;
 }
 
 // Fix 7, fast water checks: everything that floats (items, bodies, creatures) asks
@@ -624,18 +709,41 @@ template <int I> void hk_step(void* a, void* b, void* c, void* d, void* e, void*
     [[maybe_unused]] PlaceFail place{};
     [[maybe_unused]] bool place_watched = false;
     if constexpr (I == kPlaceStep)
-        if (g_place_cache_on && g_furniture_depth > 0 && a && d && e && f && anymaker::readable(e, 8) &&
+        if ((g_place_cache_on || g_fast_fit) && g_furniture_depth > 0 && a && d && e && f && anymaker::readable(e, 8) &&
             anymaker::readable(static_cast<const uint8_t*>(f) + kDefSize, 8) &&
             anymaker::readable(static_cast<const uint8_t*>(f) + kDefNestable, 1)) {
             auto* def = static_cast<const uint8_t*>(f);
             place.inventory = d; std::memcpy(&place.component_size, e, 8);
             std::memcpy(&place.w, def + kDefSize, 4); std::memcpy(&place.h, def + kDefSize + 4, 4);
-            if (!def[kDefNestable] || place_known_fail(place.inventory, place.component_size, place.w, place.h)) {
+            if (g_place_cache_on && (!def[kDefNestable] || place_known_fail(place.inventory, place.component_size, place.w, place.h))) {
                 *static_cast<bool*>(a) = false; ++g_place_hits; return;
             }
             place_watched = true;
+            if (g_fast_fit && g_ignore_mode != 3 && h_can_store.original && h && i && anymaker::readable(h, 8) &&
+                anymaker::readable(i, 4)) {
+                int32_t cs[2]; std::memcpy(cs, e, 8);
+                if (cs[0] > 0 && cs[1] > 0 && cs[0] <= 256 && cs[1] <= 256 && place.w > 0 && place.h > 0) {
+                    FitGrid& g = g_fit[d];
+                    if (g.w == 0 && def[kDefNestable]) {   // first search in this container: watch the game's answers
+                        g.w = cs[0]; g.h = cs[1];
+                        g_probe = FitProbe{d, place.w, place.h, cs[0], cs[1]};
+                    } else if (g.state == 1 && g.w == cs[0] && g.h == cs[1] && g_ignore_mode != 0) {
+                        if (!def[kDefNestable]) { *static_cast<bool*>(a) = false; ++g_fit_fast; return; }   // never fits
+                        int r = fit_pick(g, d, f, place.w, place.h, static_cast<int32_t*>(h), static_cast<int32_t*>(i));
+                        if (r >= 0) {
+                            *static_cast<bool*>(a) = r == 1; ++g_fit_fast;
+                            if (r == 1) g_last_place = LastPlace{d, place.w, place.h};
+                            else if (g_place_cache_on && g_place_fails.size() < 4096) g_place_fails.push_back(place);
+                            return;
+                        }
+                        g.state = -1; ++g_fit_check_fail;  // the grid missed something: the game decides from now on
+                    }
+                }
+            }
         }
-    if constexpr (I == kFurnitureStep) { if (g_furniture_depth++ == 0) g_place_fails.clear(); }
+    if constexpr (I == kFurnitureStep) {
+        if (g_furniture_depth++ == 0) { g_place_fails.clear(); g_fit.clear(); g_probe = FitProbe{}; g_last_place = LastPlace{}; }
+    }
     // (bool) get_is_inside_buoyancy_volume (const ocean_data, const vec3 world_position, f64 out_height, vec3 out_velocity)
     if constexpr (I == kWaterStep) {
         if (g_fast_water && !g_water_broken && a && b && c && water_point_outside_all(b, static_cast<const double*>(c))) {
@@ -739,11 +847,34 @@ template <int I> void hk_step(void* a, void* b, void* c, void* d, void* e, void*
             if (ms > g_tile_ms_max.load()) g_tile_ms_max = ms;
         }
     }
-    if constexpr (I == kFurnitureStep) { if (--g_furniture_depth == 0) g_place_fails.clear(); }
+    if constexpr (I == kFurnitureStep) {
+        if (--g_furniture_depth == 0) { g_place_fails.clear(); g_fit.clear(); g_probe = FitProbe{}; g_last_place = LastPlace{}; }
+    }
+    if constexpr (I == kStoreStep)   // () store_item_rotated (inventory, const vec2_s32 pos, const s32 rot, item_world_ref)
+        if (g_furniture_depth > 0 && !g_fit.empty() && on_server_thread())
+            fit_mark(a, static_cast<const int32_t*>(b), static_cast<const int32_t*>(c));
     if constexpr (I == kPlaceStep)
         if (place_watched) {
             ++g_place_misses;
-            if (!*static_cast<const bool*>(a) && g_place_fails.size() < 4096) g_place_fails.push_back(place);
+            if (g_probe.inventory == d) {
+                const FitProbe& p = g_probe;
+                long long e0 = p.w <= p.cw && p.h <= p.ch ? (long long)(p.cw - p.w + 1) * (p.ch - p.h + 1) : 0;
+                long long e1 = p.h <= p.cw && p.w <= p.ch ? (long long)(p.cw - p.h + 1) * (p.ch - p.w + 1) : 0;
+                bool proven = (e0 > 0 && p.yes[0] == e0) || (e0 == 0 && e1 > 0 && p.yes[1] == e1);
+                auto it = g_fit.find(d);
+                if (it != g_fit.end()) {
+                    if (e0 == 0 && e1 == 0) it->second.w = 0;   // the item could never fit: watch the next search instead
+                    else {
+                        it->second.state = proven ? 1 : -1;
+                        if (proven) it->second.used.assign(size_t(p.cw) * size_t(p.ch), 0);
+                        ++(proven ? g_fit_proven : g_fit_unproven);
+                    }
+                }
+                g_probe = FitProbe{};
+            }
+            ++g_fit_game;
+            if (*static_cast<const bool*>(a)) g_last_place = LastPlace{d, place.w, place.h};
+            if (g_place_cache_on && !*static_cast<const bool*>(a) && g_place_fails.size() < 4096) g_place_fails.push_back(place);
         }
     if constexpr (I == kDungeonStep)
         if (bunker_watched) { g_bunker.cells[bunker_cell] = *static_cast<const bool*>(a); ++g_bunker_misses; }
@@ -888,6 +1019,9 @@ void read_settings() {
     if (g_tokens[13] && settings->get(g_tokens[13], &v) && std::isfinite(v.number)) g_load_scale = std::clamp(int(v.number), 0, 2);
     if (g_tokens[14] && settings->get(g_tokens[14], &v)) g_spread_tiles = v.number != 0;
     if (g_tokens[15] && settings->get(g_tokens[15], &v)) g_bunker_cache_on = v.number != 0;
+    if (g_tokens[16] && settings->get(g_tokens[16], &v)) g_fast_fit = v.number != 0;
+    if (g_tokens[17] && settings->get(g_tokens[17], &v)) g_vehicle_lod = v.number != 0;
+    if (g_tokens[18] && settings->get(g_tokens[18], &v)) g_hover_lod = v.number != 0;
     if (g_tokens[9] && settings->get(g_tokens[9], &v) && std::isfinite(v.number)) g_loot_budget_ms = std::clamp(v.number, 2.0, 30.0);
 }
 
@@ -1039,6 +1173,23 @@ void summary(double now) {
         log(0, "Fast furniture loot: %lld placement searches answered from memory, %lld run (%.0f%% saved)", hits, misses,
             100.0 * double(hits) / double(hits + misses));
     }
+    if (g_vehicle_calls) {
+        log(0, "Distant vehicles: %lld vehicle updates, %lld skipped (%.0f%% saved), %lld run", g_vehicle_calls, g_vehicle_skipped,
+            100.0 * double(g_vehicle_skipped) / double(g_vehicle_calls), g_vehicle_ran);
+        g_vehicle_calls = g_vehicle_skipped = g_vehicle_ran = 0;
+    }
+    if (g_hover_ran + g_hover_skipped) {
+        log(0, "Interaction prompts: %lld searches run, %lld skipped", g_hover_ran, g_hover_skipped);
+        g_hover_ran = g_hover_skipped = 0;
+    }
+    if (g_fit_fast + g_fit_game) {
+        long long fast = g_fit_fast.exchange(0), game = g_fit_game.exchange(0), proven = g_fit_proven.exchange(0),
+                  unproven = g_fit_unproven.exchange(0), bad = g_fit_check_fail.exchange(0);
+        log(0, "Fast loot fitting: %lld loot spots picked by the mod, %lld searched by the game (%.0f%% saved) | containers: "
+               "%lld proven empty, %lld left to the game, %lld turned back after a failed check%s", fast, game,
+            100.0 * double(fast) / double(fast + game), proven, unproven, bad,
+            g_ignore_mode == 3 ? " | fit check arguments not understood, so the fix is off" : "");
+    }
     if (g_floor_run + g_floor_skipped + g_floor_far_run) {
         long long run = g_floor_run.exchange(0), skipped = g_floor_skipped.exchange(0), far_run = g_floor_far_run.exchange(0),
                   none = g_floor_no_peer.exchange(0), all = run + skipped + far_run;
@@ -1090,6 +1241,7 @@ void summary(double now) {
 // One frame ended (from one client.tick start to the next). Main thread.
 void frame_done(double frame_ms, const FrameParts& p, bool loading, double now) {
     if (frame_ms > kPauseMs) return;
+    if (frame_ms >= kSpikeMainMs) request_spike(g_prof_main, now - frame_ms, now);
     g_frames.add(frame_ms);
     if (!loading) g_frame_window.add(p, frame_ms);
     g_tiles_window += p.tile_attaches; g_tile_max_window = std::max(g_tile_max_window, p.tile_attach);
@@ -1179,6 +1331,56 @@ void hk_inventory(void* self, void* client, void* vehicle, void* scene, const do
     run(&total);
 }
 
+// Fix 17, distant vehicles (on by default): client_scene.vehicle.tick runs for every loaded vehicle every frame (wrecks,
+// parked cars and player builds; 3.3 ms of a 14 ms frame in the 2026-12 profiling run): rebuilds, the position from
+// the network stream, belts, every moving part's update, paint and buoyancy. A vehicle more than kVehicleNear from the
+// local player that has not moved since its last real update runs every kVehicleEvery frames, with the frame times it
+// skipped added to delta_time. A far vehicle that starts moving is caught on its next update and runs every frame
+// from then on. Client side, so it helps every player.
+constexpr double kVehicleNear = 60, kVehicleMoved = 0.02;
+constexpr int kVehicleEvery = 4;
+using vehicle_tick_t = void (*)(void* self, void* client, void* scene, const double* tick, const double* dt, const double* peer);
+anymaker::cell_hook h_vehicle_tick;
+std::unordered_map<void*, InventoryLod> g_vehicle_lod_state;   // main thread only, keyed by the client vehicle
+void hk_vehicle_tick(void* self, void* client, void* scene, const double* tick, const double* dt, const double* peer) {
+    auto run = [&](const double* d) { reinterpret_cast<vehicle_tick_t>(h_vehicle_tick.original)(self, client, scene, tick, d, peer); };
+    auto* v = static_cast<const uint8_t*>(self);
+    ++g_vehicle_calls;
+    if (!g_vehicle_lod || !g_local_ok || g_stop || !dt || !v || GetCurrentThreadId() != g_main_thread.load() ||
+        !anymaker::readable(v + kClientVehiclePos, 24)) return run(dt);
+    const auto* pos = reinterpret_cast<const double*>(v + kClientVehiclePos);
+    double dx = pos[0] - g_local_pos[0], dy = pos[1] - g_local_pos[1], dz = pos[2] - g_local_pos[2];
+    if (!(dx * dx + dy * dy + dz * dz > kVehicleNear * kVehicleNear)) { g_vehicle_lod_state.erase(self); return run(dt); }
+    if (g_vehicle_lod_state.size() > 20000) g_vehicle_lod_state.clear();
+    auto [it, fresh] = g_vehicle_lod_state.try_emplace(self);
+    auto& e = it->second;
+    double mx = pos[0] - e.pos[0], my = pos[1] - e.pos[1], mz = pos[2] - e.pos[2];
+    bool moved = fresh || mx * mx + my * my + mz * mz > kVehicleMoved * kVehicleMoved;
+    bool turn = (g_frame_no + uint32_t(reinterpret_cast<uintptr_t>(self) >> 6)) % kVehicleEvery == 0;
+    e.dt += *dt;
+    if (!moved && !turn) { ++g_vehicle_skipped; return; }
+    double total = std::min(e.dt, 0.25);
+    e.dt = 0;
+    std::copy(pos, pos + 3, e.pos);
+    ++g_vehicle_ran;
+    run(&total);
+}
+
+// Fix 18, interaction prompts every few frames (on by default): client_scene.actor_interactions._update_hovered_interactible
+// casts rays into vehicles, items, creatures and ropes every frame to find what the crosshair is on (0.7-1.7 ms a frame).
+// It runs every kHoverEvery frames; pressing, holding and releasing E still run every frame on the last thing found,
+// so a prompt can show up to two frames late.
+constexpr int kHoverEvery = 3;
+using hover_t = void (*)(void* self, void* client, void* scene);
+anymaker::cell_hook h_hover;
+void hk_hover(void* self, void* client, void* scene) {
+    if (g_hover_lod && !g_stop && GetCurrentThreadId() == g_main_thread.load() && g_frame_no % kHoverEvery != 0) {
+        ++g_hover_skipped; return;
+    }
+    ++g_hover_ran;
+    reinterpret_cast<hover_t>(h_hover.original)(self, client, scene);
+}
+
 void hk_client_tick(void* client, const double* dt, const bool* loading, void* frontend, void* game_settings) {
     double start = now_ms();
     auto* c = static_cast<uint8_t*>(client);
@@ -1244,6 +1446,7 @@ void hk_server_tick(void* server) {
         if (!g_loot_pending.load(std::memory_order_relaxed)) g_loot_debt = 0;
     }
     double ms = now_ms() - start;
+    if (ms >= kSpikeServerMs) request_spike(g_prof_server, start, start + ms);
     g_tick.total = ms;
     g_server_last_ms = ms;
     std::lock_guard lock(g_server_mutex);
@@ -1361,6 +1564,9 @@ void install_hooks() {
         {&bind::replicate_peer, &h_replicate, (void*)&hk_replicate, "network replication", false},
         {&bind::autosave_game, &h_autosave, (void*)&hk_autosave, "autosave", false},
         {&bind::cl_inventory, &h_inventory, (void*)&hk_inventory, "vehicle inventory", false},
+        {&bind::inv_can_store_rotated, &h_can_store, (void*)&hk_can_store, "loot fit check", false},
+        {&bind::cl_vehicle_tick, &h_vehicle_tick, (void*)&hk_vehicle_tick, "client vehicle update", false},
+        {&bind::cl_hover, &h_hover, (void*)&hk_hover, "interaction prompt search", false},
         {&bind::server_tick, &h_server_tick, (void*)&hk_server_tick, "server tick", false},
         {&bind::client_tick, &h_client_tick, (void*)&hk_client_tick, "client tick", false},   // last: it starts the frame clock
     };
@@ -1420,7 +1626,8 @@ void shutdown(void*) {
     h_server_scene.remove((void*)&hk_server_scene); h_dungeons.remove((void*)&hk_dungeons); h_items.remove((void*)&hk_items);
     h_vehicles.remove((void*)&hk_vehicles); h_entities.remove((void*)&hk_entities); h_vehicles_post.remove((void*)&hk_vehicles_post);
     h_items_post.remove((void*)&hk_items_post); h_replicate.remove((void*)&hk_replicate); h_autosave.remove((void*)&hk_autosave);
-    h_physics.remove((void*)&hk_physics); h_inventory.remove((void*)&hk_inventory);
+    h_physics.remove((void*)&hk_physics); h_inventory.remove((void*)&hk_inventory); h_can_store.remove((void*)&hk_can_store);
+    h_vehicle_tick.remove((void*)&hk_vehicle_tick); h_hover.remove((void*)&hk_hover);
     for (int i = 0; i < kStepCount; ++i) h_steps[i].remove(kStepHooks[size_t(i)]);
     if (g_timer_on) { timeEndPeriod(1); g_timer_on = false; }
 }
@@ -1516,6 +1723,23 @@ void register_settings() {
     d.description = "Remembers for a second whether a spot is inside a bunker, instead of every loose item asking again each "
                     "tick. Host and solo only.";
     g_tokens[15] = settings->register_setting(&d);
+    d = AnyModSettingV1{}; d.mod_id = kModId; d.mod_name = "AnyPerformance";
+    d.setting_id = "fast_loot_fit"; d.label = "Fast loot fitting"; d.kind = ANY_SETTING_BOOL; d.order = 16; d.default_number = 1;
+    d.description = "Fits wreck loot into cabinets and shelves from the mod's own map of each one, instead of the game testing "
+                    "every slot against every item. Cuts the big server stalls when town wrecks fill with loot. Loot lands in "
+                    "different spots than it would have. Host and solo only.";
+    g_tokens[16] = settings->register_setting(&d);
+    d = AnyModSettingV1{}; d.mod_id = kModId; d.mod_name = "AnyPerformance";
+    d.setting_id = "vehicle_lod"; d.label = "Distant vehicles"; d.kind = ANY_SETTING_BOOL; d.order = 17; d.default_number = 1;
+    d.description = "Parked vehicles and wrecks more than 60 m away update every 4th frame instead of every frame. Anything that "
+                    "moves updates every frame again. Helps every player, biggest in towns.";
+    g_tokens[17] = settings->register_setting(&d);
+    d = AnyModSettingV1{}; d.mod_id = kModId; d.mod_name = "AnyPerformance";
+    d.setting_id = "hover_lod"; d.label = "Interaction prompts every 3rd frame"; d.kind = ANY_SETTING_BOOL; d.order = 18;
+    d.default_number = 1;
+    d.description = "Looks for what your crosshair is on every 3rd frame instead of every frame. Prompts can show a moment "
+                    "later; pressing E is not delayed. Helps every player.";
+    g_tokens[18] = settings->register_setting(&d);
     read_settings();
 }
 }  // namespace
