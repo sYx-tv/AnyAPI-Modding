@@ -236,10 +236,20 @@ add_force_t g_add_force;
 get_mass_t g_get_mass;
 is_added_t g_is_added;
 
-Mat34 world_of(const uint8_t* vehicle, const Mat34& v, const void* component) {
+// A part is safe to ask for its transform only while it is still on this vehicle: after a crash or explosion splits
+// the vehicle, the engine (or the nozzle) can be on another vehicle or gone, and its pointer null or stale (1.0.0
+// crashed in get_transform on a null upstream, 2026-12-08). get_transform reads the component's grid at +0x148.
+constexpr ptrdiff_t kComponentVehicle = 320, kComponentGrid = 0x148;
+bool on_vehicle(const void* component, const uint8_t* vehicle) {
+    if (!component || !vehicle || !can_read(component, kComponentGrid + 8)) return false;
+    return rd<const void*>(component, kComponentVehicle) == vehicle && rd<const void*>(component, kComponentGrid) != nullptr;
+}
+bool world_of(const uint8_t* vehicle, const Mat34& v, const void* component, Mat34& out) {
+    if (!on_vehicle(component, vehicle)) return false;
     Mat34 c;
     g_component_transform(c.m, component);
-    return compose(v, c);
+    out = compose(v, c);
+    return true;
 }
 
 void hk_tick(uint8_t* exhaust, uint8_t* vehicle, void* scene) {
@@ -249,7 +259,7 @@ void hk_tick(uint8_t* exhaust, uint8_t* vehicle, void* scene) {
     if (size < 0 || !can_read(exhaust, off::exhaust_size) || !can_read(vehicle + off::vehicle_physics, 8)) return;
     double spool = rd<double>(exhaust, off::exhaust_thrust_factor);
     const void* upstream = rd<const void*>(exhaust, off::exhaust_upstream);
-    bool has_engine = upstream && can_read(upstream, off::combustion_size);
+    bool has_engine = upstream && can_read(upstream, off::combustion_size) && on_vehicle(exhaust, vehicle) && on_vehicle(upstream, vehicle);
     double raw_fuel = has_engine ? rd<double>(upstream, off::combustion_fuel_flow) : 0;
     double engine_throttle = has_engine ? rd<double>(upstream, off::combustion_throttle) : 0;
     void* physics = vehicle + off::vehicle_physics;
@@ -264,11 +274,13 @@ void hk_tick(uint8_t* exhaust, uint8_t* vehicle, void* scene) {
     live.slots[kSpool] = std::isfinite(spool) ? std::clamp(spool, 0.0, 1.0) : 0;
     if (std::isfinite(raw_fuel) && raw_fuel > live.peak_fuel) live.peak_fuel = raw_fuel;
     live.slots[kThrust] = live.slots[kThrustPercent] = live.slots[kThrustToWeight] = 0;
+    if (!has_engine) { live.newtons = 0; return; }   // engine broken off or gone: no push, and no stale thrust later
     if (newtons <= 0) return;
     if (g_is_added) { bool added = false; g_is_added(&added, physics); if (!added) return; }
     Mat34 v;
     g_vehicle_transform(v.m, vehicle);
-    Mat34 nozzle = world_of(vehicle, v, exhaust), engine = world_of(vehicle, v, upstream);
+    Mat34 nozzle, engine;
+    if (!world_of(vehicle, v, exhaust, nozzle) || !world_of(vehicle, v, upstream, engine)) return;
     Vec3 at = column(nozzle, 3), dir;
     if (!finite(nozzle) || !finite(engine) || !push_direction(at, column(engine, 3), dir)) return;
     Vec3 force = dir * newtons;
@@ -283,7 +295,7 @@ void hk_tick(uint8_t* exhaust, uint8_t* vehicle, void* scene) {
         --live.logs;
         live.next_log = now + 1.0;
         double rps = 0, throttle = 0, torque = 0;
-        if (can_read(upstream, off::combustion_size)) {
+        if (has_engine) {
             rps = rd<double>(upstream, off::combustion_rps); throttle = rd<double>(upstream, off::combustion_throttle);
             torque = rd<double>(upstream, off::combustion_torque);
         }
