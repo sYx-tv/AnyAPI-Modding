@@ -428,14 +428,14 @@
     {
       "Id": "anyaeronautics",
       "Name": "AnyAeronautics",
-      "Version": "1.0.0",
-      "Revision": 1,
+      "Version": "1.0.1",
+      "Revision": 2,
       "MinimumApi": 49,
       "Description": "Planes for Anymaker: Cone and Fighter thrust nozzles that bolt behind the stock Jet Engine and actually push (thrust follows the fuel it burns, with thrust and spool on a data port), plus the Trailing Link Gear in Small, Medium and Large with steering, brakes, drive, and spring and damping in the Properties tool. Standalone mod. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08/AnyAeronautics-1.0.0.zip",
-      "Sha256": "1ed3f5819bdab46cb01ccdc83e6352b2964a0e9c7a1be6c3e6e3246951c10b6e",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08.1/AnyAeronautics-1.0.1.zip",
+      "Sha256": "f10654b3e004a7b73d769fa717b160a2576515a39a886898b19f7304e2b6f52d",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyAeronautics.dll": "45f41647caaa16c104f44d594c1d5ba1dfea8b441e82c663a2c3b11977f563b8"
+        "AnyAPI and Modding/mods/AnyAeronautics.dll": "524da4fcf500dc07f43b18897d2f5fa14ca0822d9b5952f73f9d1083e0e0b724"
       },
       "GameBuilds": [
         {
