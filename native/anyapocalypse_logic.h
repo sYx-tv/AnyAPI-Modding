@@ -1364,8 +1364,10 @@ inline std::vector<Stack> mine_swing(Tool tool, const Deposit& d, uint64_t roll)
 
 // Trees: chops to fell depend on its size (read from where it was hit), axes chop 1, chainsaws 3. A felled tree
 // gives logs (big trees) or straight planks (small ones), plus latex now and then, and grows back after
-// kTreeRegrowDays in-game days. The tree stays standing until its tile loads again: then every PC drops felled
-// trees out of the tile's vegetation list (felled_hits below; the game builds trees from that list, unproven).
+// kTreeRegrowDays in-game days. A felled tree goes at once (APOC_TREE instant removal, anyapocalypse_mod.cpp): the
+// host takes its physics object out of the server scene, and every PC (host included) takes it out of its own
+// client scene and sinks its render element underground (spots_in_box and felled_hits below pick which). Tiles
+// loaded later leave it out of their vegetation list (felled_hits; the game builds trees from that list).
 inline constexpr int64_t kTreeRegrowDays = 3;
 struct TreeYield { int chops = 0; std::vector<Stack> felled; };
 inline TreeYield tree_size(uint64_t tree_key) {
@@ -1873,6 +1875,21 @@ inline std::vector<int> felled_hits(const std::vector<Spot>& positions, const st
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
+// Which felled spots (their indices) lie inside an x/z box grown by `margin`: the spots a vegetation layer's
+// bounds could hold.
+inline std::vector<int> spots_in_box(const std::vector<Spot>& spots, double lo_x, double lo_z, double hi_x, double hi_z, double margin) {
+    std::vector<int> out;
+    if (!(lo_x <= hi_x && lo_z <= hi_z)) return out;
+    for (int i = 0; i < int(spots.size()); ++i) {
+        const Spot& s = spots[size_t(i)];
+        if (s.x >= lo_x - margin && s.x <= hi_x + margin && s.z >= lo_z - margin && s.z <= hi_z + margin) out.push_back(i);
+    }
+    return out;
+}
+// Where a removed tree's render element goes: this far down (absolute, so doing it twice changes nothing), and
+// anything below kTreeSunkBelow already went (no real ground is that low).
+inline constexpr double kTreeSunkY = -1000, kTreeSunkBelow = -900;
+inline bool tree_sunk(double y) { return y < kTreeSunkBelow; }
 // The felled spots nearest a point, at most `cap` (what the host sends a joiner).
 inline std::vector<Spot> nearest_spots(std::vector<Spot> v, double x, double z, size_t cap) {
     if (v.size() > cap) {

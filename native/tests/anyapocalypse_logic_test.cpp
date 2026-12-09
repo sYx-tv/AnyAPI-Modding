@@ -263,6 +263,10 @@ int main() {
         CHECK(hit.size() == 1 && hit[0] == 2);
         CHECK(felled_hits(pos, {{5, 5}}).empty());
         CHECK(nearest_spots({{0, 0}, {50, 0}, {1, 1}, {-30, 2}}, 0, 0, 2).size() == 2);
+        auto box = spots_in_box({{0, 0}, {10, 10}, {-3, 5}, {23, 0}}, 0, 0, 20, 20, 2);
+        CHECK(box.size() == 2 && box[0] == 0 && box[1] == 1);
+        CHECK(spots_in_box({{0, 0}}, 5, 5, 1, 1, 10).empty());   // an empty (inverted) box holds nothing
+        CHECK(!tree_sunk(250) && !tree_sunk(-50) && tree_sunk(kTreeSunkY) && tree_sunk(kTreeSunkY - 500));
         // slots
         std::vector<Stack> sl;
         CHECK(slots_add(sl, "a", 5) == 5 && slots_add(sl, "a", 3) == 3 && sl.size() == 1 && sl[0].count == 8);

@@ -133,4 +133,14 @@ inline constexpr func_desc item_world_ref_ctor{"() ctor (server_scene.item_world
 // r8 server_peer.data, r9 server_scene, &ptr<item_world> on the stack (read from its 0.2.0 prologue).
 // () server_scene_inventory.handle_on_item_pickup (server_scene.inventory, server, server_peer.data, server_scene, const ptr<server_scene.item_world>) | side: server
 inline constexpr func_desc handle_on_item_pickup{"() server_scene_inventory.handle_on_item_pickup (server_scene.inventory, server, server_peer.data, server_scene, const ptr<server_scene.item_world>)","53 55 56 57 48 81 ec 88 00 00 00 48 8b ac 24 d0 00 00 00 48 89 4c 24 30 48 89 54 24 38 4c 89 44 24 40 4c 89 4c 24 48 48 89 6c 24 50 49",{"53 55 56 57 41 54 41 55 48 81 ec e8 01 00 00 48 89 8c 24 f8 00 00 00 48 89 94 24 00 01 00 00 4c", {1904u}, 1},"",0u,-1};
+// Instant tree removal (APOC_TREE): the Jolt natives a tile's vegetation physics goes through, located like
+// get_group by a call in a function that uses them (python tools/bind.py --signature ..., 0.2.0 reference).
+// destroy_dynamics / destroy (both scenes) only remove an object that get_is_added_to_scene says is in the scene,
+// so an object we took out early is skipped when its tile unloads (0.1.27 decompile, read statically).
+// (mat34) physics.object.get_transform (const physics.object) | side: shared
+inline constexpr func_desc object_get_transform{"(mat34) physics.object.get_transform (const physics.object)","",{"53 48 83 ec 50 48 89 4c 24 20 48 89 54 24 28 4c 89 44 24 30 48 8d 44 24 38 48 8d 92 a0 00 00 00", {96u}, 1},"",0u,-1};
+// (bool) physics.object.get_is_added_to_scene (const physics.object) | side: shared
+inline constexpr func_desc object_is_added{"(bool) physics.object.get_is_added_to_scene (const physics.object)","",{"53 55 48 83 ec 58 48 89 4c 24 20 48 89 54 24 28 4c 89 44 24 30 48 8d 44 24 38 48 8d 9a c8 00 00", {168u}, 1},"",0u,-1};
+// () physics.scene.remove_object (physics.scene, physics.object) | side: shared
+inline constexpr func_desc scene_remove_object{"() physics.scene.remove_object (physics.scene, physics.object)","",{"53 55 48 83 ec 58 48 89 4c 24 20 48 89 54 24 28 4c 89 44 24 30 48 8d 44 24 38 48 8d 99 f8 00 00 00 48 8b 2d 90", {192u}, 1},"",0u,-1};
 } // namespace anyapocalypse::bind

@@ -7,8 +7,8 @@
 //
 // Benches: look at a placed bench, generator or planter and press E (the "use_bench" control) for its own menu:
 // state, fuel slot, input and output slots (the mod's own, kept in the world file) and its recipes. K still opens
-// the Workshop (everything near you in tabs). Stripped map props break and are removed; felled trees drop a log
-// and are left out of their tile the next time it loads.
+// the Workshop (everything near you in tabs). Stripped map props break and are removed; felled trees go at once on
+// every PC (big ones drop a log that tips over) and are left out of their tile the next time it loads.
 //
 // Power (APOC_POWER): powered benches, fridges and generators take the stock electric port on their electric port
 // face (APOC_PORTS: one marked fitting on each look; steam and water parts have their pipe, shaft and data faces
@@ -138,6 +138,15 @@ constexpr ptrdiff_t physics_object_data = 8, physics_data_user = 0x10;   // phys
                                                      // application.get/set_physics_user_data thunks: [obj+8]+0x10)
 // Tiles (both scenes): m_vegetation_positions vector<vec3> at +304 (the load_vegetation code pushes into +0x130).
 constexpr ptrdiff_t tile_vegetation_positions = 304, tile_grid_position = 368;
+// Instant tree removal (0.2.0 reference fields, carried from 0.1.27): the loaded tiles of each scene
+// (vector<ref<tile>>), each tile's vegetation physics (vector<physics.object>) and, on clients, its render layers
+// (client_scene.environment_tile_vegetation_layer, 112 B: m_bounds aab +8, m_elements +56 of 48 B render data whose
+// m_position_phase x, y, z come first). environment_tile.render reads every element's position each frame for the
+// near (mesh) trees, so moving one element moves that tree on the next frame (0.1.27 decompile, read statically).
+constexpr ptrdiff_t server_tiles_loaded = 440, stile_physics_vegetation = 496;
+constexpr ptrdiff_t client_scene_physics = 1952, client_scene_tiles = 1976, client_tiles_loaded = 3336;
+constexpr ptrdiff_t ctile_physics_vegetation = 600, ctile_vegetation_layers = 784, veg_layer_bounds = 8, veg_layer_elements = 56;
+constexpr uint32_t veg_layer_size = 112, veg_element_size = 48;
 }  // namespace off
 
 constexpr int kPropertySetSlot = 5;
@@ -187,6 +196,9 @@ using store_item_t = void (*)(uint8_t* inventory, uint8_t* item_ref, int32_t* ou
 using item_ref_ctor_t = void (*)(uint8_t* item_ref);
 using item_ref_reset_t = void (*)(uint8_t* item_ref, const Ref* element);
 using on_pickup_t = void (*)(uint8_t* inventory, uint8_t* server, uint8_t* peer_data, uint8_t* scene, uint8_t* const* item);
+using body_transform_t = void (*)(Mat34* ret, const void* object);
+using body_added_t = void (*)(bool* ret, const void* object);
+using remove_body_t = void (*)(uint8_t* physics, void* object);
 
 AnyModHostV1 host;
 const AnyUiStateV1* ui;
@@ -222,6 +234,12 @@ create_zombie_plain_t create_zombie;
 store_item_t store_item;                            // APOC_CRAFT: optional, made things go to the floor without them
 item_ref_ctor_t item_ref_ctor;
 on_pickup_t on_pickup;
+// APOC_TREE instant removal: a felled tree goes at once on every PC (its physics body out of the scene, its render
+// element underground) instead of when its tile next loads. Off: the old load-time hiding only.
+constexpr bool kTreeInstantRemove = true;
+body_transform_t body_transform;
+body_added_t body_added;
+remove_body_t remove_body;
 uint8_t* g_tick_server = nullptr;                   // the server the running host tick came with (server thread)
 bool g_store_off = false;                           // set when a check at first use fails: drops from then on
 double* g_rate_globals[3]{};                        // infection, cold, hot max seconds
@@ -693,6 +711,19 @@ std::atomic<float> g_host_yaw{0};
 std::mutex g_felled_mutex;
 std::vector<L::Spot> g_felled;
 bool g_felled_known = false;
+std::atomic<uint32_t> g_felled_gen{0};              // bumped whenever g_felled changes (the client tree pass runs then)
+std::atomic<bool> g_felled_push{false};             // a tree just fell: send every joiner the list now (server thread)
+bool same_spots(const std::vector<L::Spot>& a, const std::vector<L::Spot>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) if (a[i].x != b[i].x || a[i].z != b[i].z) return false;
+    return true;
+}
+// Sets g_felled (the caller holds g_felled_mutex).
+void set_felled_locked(std::vector<L::Spot> spots) {
+    if (!g_felled_known || !same_spots(spots, g_felled)) ++g_felled_gen;
+    g_felled.swap(spots);
+    g_felled_known = true;
+}
 
 uint64_t roll() { return L::mix(++T.rolls ^ (uint64_t(T.seed) << 20) ^ GetTickCount64()); }
 void toast(int32_t peer_id, const std::string& text) { T.toasts[peer_id] = {text, seconds_now() + 6}; log(0, "APOC_TOAST peer=%d %s", peer_id, text.c_str()); }
@@ -799,7 +830,7 @@ void load_world(uint8_t* scene) {
     T.world = text.empty() ? L::WorldState{} : L::load_text(text);
     T.clock.days = T.world.day;
     T.loaded = true;
-    { std::lock_guard lock(g_felled_mutex); g_felled = L::felled_spots(T.world, T.clock.days); g_felled_known = true; }
+    { std::lock_guard lock(g_felled_mutex); set_felled_locked(L::felled_spots(T.world, T.clock.days)); }
     log(0, "APOC_WORLD seed=%d saved=%d known=%d day=%lld mode=%s", T.seed, text.empty() ? 0 : 1, int(T.world.knowledge.known.size()),
         (long long)T.world.day, T.world.overhaul ? "overhaul" : "vanilla");
 }
@@ -2126,6 +2157,71 @@ void doom_props(uint8_t* scene) {
     }
 }
 
+// ------------------------------------------------------------------ instant tree removal (APOC_TREE)
+// A tile's vegetation physics bodies (vector<physics.object>, 16 B handles): visit(body) for each, false stops.
+template <class F> bool for_each_body(const uint8_t* vector_address, F&& visit) {
+    if (!anymaker::readable(vector_address, sizeof(anymaker::gc_vector_raw))) return false;
+    anymaker::gc_vector_raw v;
+    std::memcpy(&v, vector_address, sizeof v);
+    if (v.count == 0) return true;
+    if (v.element_size != 16 || v.count < 0 || v.count > (1 << 18) || v.capacity < v.count || v.offset < 0 || v.offset >= v.capacity || !v.buffer ||
+        !anymaker::readable(v.buffer, size_t(v.capacity) * 16))
+        return false;
+    struct Handle { uint8_t bytes[16]; };
+    for (int32_t i = 0; i < v.count; ++i) {
+        auto* body = reinterpret_cast<uint8_t*>(v.at<Handle>(i));
+        if (body && !visit(body)) break;
+    }
+    return true;
+}
+bool body_in_scene(const uint8_t* body) {
+    if (!body_added || !anymaker::readable(body, 16) || !rd<const void*>(body, off::physics_object_data)) return false;
+    bool added = false;
+    body_added(&added, body);
+    return added;
+}
+bool body_foot(const uint8_t* body, Vec3& at) {
+    if (!body_transform || !anymaker::readable(body, 16) || !rd<const void*>(body, off::physics_object_data)) return false;
+    Mat34 m{};
+    body_transform(&m, body);
+    if (!std::isfinite(m.t[0]) || !std::isfinite(m.t[1]) || !std::isfinite(m.t[2])) return false;
+    at = {m.t[0], m.t[1], m.t[2]};
+    return true;
+}
+// Host (server thread, from the swing): the felled tree's own body in the server's loaded tiles, the one the swing
+// hit (the same Jolt body: same handle data) or else the nearest within kTreeHideRadius of the hit, taken out of the
+// server scene. `foot` is where the tree stands (the body's origin, the tile's vegetation position).
+bool server_remove_tree(uint8_t* scene, const void* hit_body, const Vec3& hit, Vec3& foot) {
+    if (!kTreeInstantRemove || !remove_body || !body_added || !body_transform) return false;
+    uint8_t* exact = nullptr; uint8_t* nearest = nullptr; Vec3 nearest_at{}, exact_at = hit;
+    double best = L::kTreeHideRadius * L::kTreeHideRadius;
+    int tiles = 0, bodies = 0;
+    vehicle_reads::for_each_ref(scene + off::server_tiles + off::server_tiles_loaded, 4096, [&](uint8_t* tile) {
+        if (!anymaker::readable(tile, off::stile_physics_vegetation + 40)) return true;
+        ++tiles;
+        for_each_body(tile + off::stile_physics_vegetation, [&](uint8_t* body) {
+            ++bodies;
+            if (hit_body && rd<const void*>(body, off::physics_object_data) == hit_body) { exact = body; if (!body_foot(body, exact_at)) exact_at = hit; return false; }
+            Vec3 p{};
+            if (!body_foot(body, p)) return true;
+            double dx = p.x - hit.x, dz = p.z - hit.z, d = dx * dx + dz * dz;
+            if (d < best) { best = d; nearest = body; nearest_at = p; }
+            return true;
+        });
+        return !exact;
+    });
+    uint8_t* body = exact ? exact : nearest;
+    bool was_in = body && body_in_scene(body);
+    if (was_in) remove_body(scene + off::server_physics, body);
+    bool gone = was_in && !body_in_scene(body);
+    if (body) foot = exact ? exact_at : nearest_at;
+    static int logs = 20;
+    if (logs-- > 0)
+        log(gone ? 0 : 1, "APOC_TREE removed=%d side=server exact=%d tiles=%d bodies=%d foot=(%.1f, %.1f, %.1f)", gone ? 1 : 0, exact ? 1 : 0, tiles, bodies,
+            body ? foot.x : 0.0, body ? foot.y : 0.0, body ? foot.z : 0.0);
+    return gone;
+}
+
 // A felled tree's log: one log dropped standing up at the trunk, pushed away from the cutter so it tips over.
 void falling_log(uint8_t* scene, const Vec3& at, const double dir[3]) {
     auto it = T.item_defs.find("apoc_log");
@@ -2161,7 +2257,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
     hit_vector_ctor(&hits);
     bool any = false;
     raycast(&any, scene + off::server_physics, &ray, &reach, &hits);
-    double best = 1e9; Vec3 at{}; uint32_t group = 0; const uint8_t* best_hit = nullptr;
+    double best = 1e9; Vec3 at{}; uint32_t group = 0; const uint8_t* best_hit = nullptr; const void* hit_body = nullptr;
     if (any && hits.element_size == 72 && hits.count > 0 && hits.count < 256 && anymaker::readable(hits.buffer, size_t(hits.capacity) * 72))
         for (int32_t i = 0; i < hits.count; ++i) {
             const uint8_t* h = reinterpret_cast<const uint8_t*>(hits.at<RaycastHit>(i));
@@ -2173,6 +2269,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
             best = d; group = uint32_t(g); at = rd<Vec3>(h, 24); best_hit = h;
         }
     uint8_t* hit_prop = best_hit && (group & kGroupProp) && destroy_prop ? prop_of_hit(best_hit) : nullptr;   // while the hits live
+    if (best_hit) hit_body = rd<const void*>(best_hit, off::physics_object_data);   // the body's identity (compared, never used)
     int32_t hit_count = hits.count;
     hit_vector_dtor(&hits);
     static int logs = 12;
@@ -2196,17 +2293,25 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
         T.dirty = true;
         if (t.chops >= y.chops) {
             t.felled_day = std::max<int64_t>(1, today);
-            t.x = at.x; t.z = at.z; t.spot = true;   // where it fell: the vegetation hooks hide it when its tile loads again
+            // Gone at once: its body out of the server scene (host), then every PC's client pass (draw) sinks its
+            // render element and takes its client body out; tiles loaded later leave it out (vegetation hooks).
+            Vec3 foot = at;
+            bool removed = server_remove_tree(scene, hit_body, at, foot);
+            t.x = foot.x; t.z = foot.z; t.spot = true;   // where it stood
+            T.felled_shared = -100;                      // the host's own list on the next tick, the joiners' right after
+            g_felled_push = true;
+            Vec3 log_at{foot.x, at.y, foot.z};           // the log stands where the trunk was (it is gone now)
             std::string got;
             bool log_fell = false;
             for (const auto& st : y.felled) {
                 int n = st.count;
-                if (st.id == "apoc_log" && !log_fell) { falling_log(scene, at, ray.normal); log_fell = true; --n; }
+                if (st.id == "apoc_log" && !log_fell) { falling_log(scene, removed ? log_at : at, ray.normal); log_fell = true; --n; }
                 if (n > 0) give(scene, st.id, n, drop);
                 got += (got.empty() ? "" : ", ") + std::to_string(st.count) + " " + name_of(st.id);
             }
             toast(peer_id, "Timber! " + got + ".");
-            log(0, "APOC_TREE felled key=%llu at=(%.1f, %.1f) falling_log=%d", (unsigned long long)key, at.x, at.z, log_fell ? 1 : 0);
+            log(0, "APOC_TREE felled key=%llu at=(%.1f, %.1f) foot=(%.1f, %.1f) instant=%d falling_log=%d", (unsigned long long)key, at.x, at.z, foot.x, foot.z,
+                removed ? 1 : 0, log_fell ? 1 : 0);
         } else if (t.chops == power) toast(peer_id, "Chopping (" + std::to_string(y.chops) + " chops for this one).");
         return;
     }
@@ -2351,8 +2456,8 @@ void hk_loot(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* leve
 // data/tiles/vegetation files (environment_tile.load_vegetation) and build each tree from that list (the server
 // a physics object per position, clients the same plus the render instances). After the game fills the list we
 // sink each felled tree's position 500 m underground, so it is built out of sight and out of reach; the list is
-// re-read every time the tile loads, so a regrown tree comes back by itself. A tree already standing in a loaded
-// tile stays until that tile loads again (unloading it on purpose is not something the game offers us).
+// re-read every time the tile loads, so a regrown tree comes back by itself. A tree standing in a tile already
+// loaded is taken out at once by the instant removal (server_remove_tree on the host, treefx on every PC).
 void hide_felled(uint8_t* tile, bool server) {
     if (!survival_mode()) return;   // creative and sandbox worlds keep every tree
     std::vector<L::Spot> felled;
@@ -2446,6 +2551,7 @@ void net_host_tick(uint8_t* scene) {
     }
     std::erase_if(g_joiners, [&](const Joiner& j) { return now - j.last > 5; });
     for (const auto& [peer_id, q] : asked) { log(0, "APOC_COOP act=%d peer=%d a=%d b=%d", int(q.act), peer_id, q.a, q.b); run_request(scene, peer_id, q); }
+    if (g_felled_push.exchange(false)) for (auto& j : g_joiners) j.felled_at = -100;   // a tree just fell: tell everyone now
     for (auto& j : g_joiners) {
         if (now - j.sent < 0.5) continue;
         uint8_t* peer = peer_of(scene, j.peer_id);
@@ -2499,10 +2605,8 @@ void host_tick(uint8_t* scene) {
     }
     if (now - T.felled_shared > 2) {   // the host's own vegetation hooks (server and client tiles)
         T.felled_shared = now;
-        std::vector<L::Spot> spots = L::felled_spots(T.world, T.clock.days);
         std::lock_guard lock(g_felled_mutex);
-        g_felled.swap(spots);
-        g_felled_known = true;
+        set_felled_locked(L::felled_spots(T.world, T.clock.days));
     }
     steamglue::tick(scene);   // every tick: the steam parts' contents and crankshafts
     waterglue::tick(scene);   // every tick: rain into the catchers, the wells' pumps and shafts
@@ -2592,7 +2696,7 @@ void net_joiner_tick() {
         if (best != g_host_steam) {
             g_host_steam = best; g_remote_at = 0; log(0, "APOC_COOP host_found=%d", best ? 1 : 0);
             std::lock_guard lock(g_felled_mutex);
-            g_felled.clear(); g_felled_known = false;
+            g_felled.clear(); g_felled_known = false; ++g_felled_gen;
         }
     }
     if (!g_host_steam) return;
@@ -2614,7 +2718,7 @@ void net_joiner_tick() {
             static int logs = 3;
             if (logs-- > 0) log(0, "APOC_TREE felled_from_host=%d", int(s.felled.size()));
             std::lock_guard felled_lock(g_felled_mutex);
-            g_felled = s.felled; g_felled_known = true;
+            set_felled_locked(s.felled);
         }
         g_remote = std::move(s);
         g_remote_at = now;
@@ -2776,6 +2880,109 @@ void update(bool live, bool have_pos, double x, double z) {
 }
 }  // namespace pins
 
+// ------------------------------------------------------------------ instant tree removal, client side (every PC)
+// Main thread (the draw callback, where the client scene lives): every felled spot's tree in the loaded client tiles
+// is taken out at once. Its render element (the nearest within kTreeHideRadius over all loaded tiles) goes
+// kTreeSunkY down, its client physics body (the nearest the same way) leaves the client physics scene, so the local
+// player neither sees nor bumps into it. Runs when the felled list changes and every 3 s (tiles that finished
+// building meanwhile). Trees past the imposter distance (about 200 m) are drawn from the tile's GPU instance buffer,
+// which this leaves as it is: a felled tree far off can still show as a distant imposter until its tile reloads.
+namespace treefx {
+uint32_t done_gen = ~0u;
+double done_at = 0;
+bool off_for_layout = false;
+struct Pick { uint8_t* p = nullptr; double d2 = 0; };
+void pass(const std::vector<L::Spot>& felled) {
+    uint8_t** ref = pins::client_ref.load();
+    uint8_t* client = ref && anymaker::readable(ref, 16) ? ref[1] : nullptr;
+    uint8_t* cs = client && anymaker::readable(client + pins::client_scene, off::client_scene_tiles + off::client_tiles_loaded + 40) ? client + pins::client_scene : nullptr;
+    if (!cs || felled.empty()) return;
+    const double r2 = L::kTreeHideRadius * L::kTreeHideRadius;
+    std::vector<Pick> element(felled.size(), Pick{nullptr, r2}), body(felled.size(), Pick{nullptr, r2});
+    int tiles = 0, near_tiles = 0, layers = 0;
+    bool bad = false;
+    vehicle_reads::for_each_ref(cs + off::client_scene_tiles + off::client_tiles_loaded, 4096, [&](uint8_t* tile) {
+        if (!anymaker::readable(tile, off::ctile_vegetation_layers + 40)) return true;
+        ++tiles;
+        anymaker::gc_vector_raw lv;
+        std::memcpy(&lv, tile + off::ctile_vegetation_layers, sizeof lv);
+        if (lv.count == 0) return true;
+        if (lv.element_size != off::veg_layer_size || lv.count < 0 || lv.count > 4096 || lv.capacity < lv.count || !lv.buffer ||
+            !anymaker::readable(lv.buffer, size_t(lv.capacity) * off::veg_layer_size)) { bad = true; return false; }
+        struct Layer { uint8_t bytes[112]; };
+        struct Element { double x, y, z, phase, scale; int32_t rotation, pad; };
+        static_assert(sizeof(Layer) == off::veg_layer_size && sizeof(Element) == off::veg_element_size, "vegetation layouts");
+        std::vector<int> held;   // the spots this tile's layers could hold
+        for (int32_t i = 0; i < lv.count; ++i) {
+            auto* layer = reinterpret_cast<uint8_t*>(lv.at<Layer>(i));
+            if (!layer) continue;
+            ++layers;
+            const double* b = reinterpret_cast<const double*>(layer + off::veg_layer_bounds);   // aab: min x y z, max x y z
+            std::vector<int> in = L::spots_in_box(felled, b[0], b[2], b[3], b[5], L::kTreeHideRadius);
+            if (in.empty()) continue;
+            anymaker::gc_vector_raw ev;
+            std::memcpy(&ev, layer + off::veg_layer_elements, sizeof ev);
+            if (ev.count == 0) continue;
+            if (ev.element_size != off::veg_element_size || ev.count < 0 || ev.count > (1 << 18) || ev.capacity < ev.count || !ev.buffer ||
+                !anymaker::readable(ev.buffer, size_t(ev.capacity) * off::veg_element_size)) { bad = true; return false; }
+            held.insert(held.end(), in.begin(), in.end());
+            for (int32_t k = 0; k < ev.count; ++k) {
+                Element* e = ev.at<Element>(k);
+                if (!e) continue;
+                for (int si : in) {
+                    double dx = e->x - felled[size_t(si)].x, dz = e->z - felled[size_t(si)].z, d = dx * dx + dz * dz;
+                    if (d < element[size_t(si)].d2) element[size_t(si)] = {reinterpret_cast<uint8_t*>(e), d};
+                }
+            }
+        }
+        if (held.empty()) return true;
+        std::sort(held.begin(), held.end());
+        held.erase(std::unique(held.begin(), held.end()), held.end());
+        ++near_tiles;
+        if (!body_transform || !body_added || !remove_body) return true;
+        for_each_body(tile + off::ctile_physics_vegetation, [&](uint8_t* bd) {   // removed ones count too: they keep their spot
+            Vec3 p{};
+            if (!body_foot(bd, p)) return true;
+            for (int si : held) {
+                double dx = p.x - felled[size_t(si)].x, dz = p.z - felled[size_t(si)].z, d = dx * dx + dz * dz;
+                if (d < body[size_t(si)].d2) body[size_t(si)] = {bd, d};
+            }
+            return true;
+        });
+        return true;
+    });
+    if (bad) {
+        off_for_layout = true;
+        log(1, "APOC_TREE client_pass=0 reason=layout (a vegetation vector is not the size the 0.2.0 reference gives): felled trees go when their tile reloads");
+        return;
+    }
+    int sunk = 0, taken = 0;
+    for (auto& e : element)
+        if (e.p) {
+            double& y = reinterpret_cast<double*>(e.p)[1];
+            if (!L::tree_sunk(y)) { y = L::kTreeSunkY; ++sunk; }
+        }
+    for (auto& b : body)
+        if (b.p && body_in_scene(b.p)) {
+            remove_body(cs + off::client_scene_physics, b.p);
+            if (!body_in_scene(b.p)) ++taken;
+        }
+    static int logs = 40;
+    if ((sunk || taken) && logs-- > 0)
+        log(0, "APOC_TREE removed=1 side=client spots=%d tiles=%d near_tiles=%d layers=%d sunk=%d bodies=%d", int(felled.size()), tiles, near_tiles, layers, sunk, taken);
+}
+void tick(bool live) {
+    if (!kTreeInstantRemove || off_for_layout || !live) return;
+    double now = seconds_now();
+    uint32_t gen = g_felled_gen.load();
+    if (gen == done_gen && now - done_at < 3) return;
+    std::vector<L::Spot> felled;
+    { std::lock_guard lock(g_felled_mutex); if (!g_felled_known) return; felled = g_felled; }
+    done_gen = gen; done_at = now;
+    APOC_TRY { pass(felled); } APOC_EXCEPT { off_for_layout = true; log(2, "APOC_TREE client_pass=0 reason=native_exception"); }
+}
+}  // namespace treefx
+
 void draw(const AnyFrameV1* f, void*) {
     if (!f || !gpu) return;
     if (session) { AnySessionStateV1 st; if (session->copy(&st)) g_mode = st.mode; }
@@ -2788,6 +2995,7 @@ void draw(const AnyFrameV1* f, void*) {
         static double map_at = 0;
         if (seconds_now() - map_at > 1) { map_at = seconds_now(); pins::update(g_ready && gameplay() && survival_mode(), g_have_pos, g_pos_x, g_pos_z); }
     }
+    treefx::tick(g_ready && gameplay() && survival_mode());   // felled trees out of the loaded client tiles, at once
     if (!live) { if (g_open) close_screen(); return; }
     {   // the local player's facing, for where made things drop
         static AnySessionPlayersV1 players;
@@ -3329,6 +3537,13 @@ void install() {
             destroy_prop = ok ? d : nullptr;
             prop_damage = ok ? g : nullptr;
             log(ok ? 0 : 1, "APOC_HOOK prop_remove=%d (destroy=%d damage=%d)", ok ? 1 : 0, !!d, !!g);
+        }
+        {   // APOC_TREE instant removal: the vegetation bodies' natives (optional: without them trees go on tile reload)
+            body_transform = (body_transform_t)f(bind::object_get_transform);
+            body_added = (body_added_t)f(bind::object_is_added);
+            remove_body = (remove_body_t)f(bind::scene_remove_object);
+            bool ok = kTreeInstantRemove && body_transform && body_added && remove_body;
+            log(ok ? 0 : 1, "APOC_HOOK tree_instant=%d (transform=%d added=%d remove=%d)", ok ? 1 : 0, !!body_transform, !!body_added, !!remove_body);
         }
         {   // Felled trees left out when their tile loads (server and client side), checked to be load_vegetation.
             auto hook = [&](const anymaker::func_desc& d, anymaker::cell_hook& h, void* fn) {

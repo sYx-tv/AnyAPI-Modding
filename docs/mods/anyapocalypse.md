@@ -17,7 +17,8 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
   World (vanilla loot toggle, host only). Benches work within 4 m; Machine Shop, Electronics, Refinery and Fab Lab
   need a fuelled generator within 25 m; Forge and Stove burn their own fuel.
 - **Recipes**: 62 own rows plus one made for most stock parts and items (by category and class).
-- **Gathering** (melee hook): axes and chainsaws chop trees (logs or planks when felled, regrow in 3 days),
+- **Gathering** (melee hook): axes and chainsaws chop trees (logs or planks when felled, regrow in 3 days; a
+  felled tree goes at once on every PC, a big one leaving a log that tips over: APOC_TREE, untested in game),
   pickaxes and sledges mine rock (stone, plus ore inside random deposits; quarries are richer and guarded).
 - **Salvage**: wrench, grinder, torch and pry bar on map props (fences, signs, bins...); each spot has a small
   budget; noise pulls zombies. The map has no wrecks, so vehicle salvage is off until spawned wrecks land (Nate
