@@ -34,14 +34,19 @@ apply_torque_t apply_torque;
 const double* newtons_per_joule;
 const double* delta_time;
 bool ready = false;
-anymaker::cell_hook h_imp_tick;
+anymaker::cell_hook h_imp_tick, h_imp_data;
 std::atomic<const void*> def_firebox{nullptr}, def_engine{nullptr};
+// APOC_STEAM data inputs: what a microcontroller wrote to a Steam Engine's "throttle" and "governor" (the game keeps
+// the pointers get_data_f64 hands out, so these never move: unordered_map elements stay put). -1 = nothing written.
+struct DataIn { double throttle = -1, governor = -1; std::string key; };
+std::unordered_map<const void*, DataIn> data_in;
 
 // What each part did last tick, for its menu (server thread writes and reads).
 struct Readout {
     double heat_w = 0, air = 0, draught = 0, air_p = 1, flue_p = 1;                              // firebox
     double water_l = 0, water_cap = 0, steam_p = 1, steam_cap = 0, heat_in_w = 0, steam_lps = 0;  // boiler
     double rps = 0, power_w = 0, p_in = 1, p_out = 1, steam_use_lps = 0;                          // engine
+    double mc_throttle = -1, mc_governor = -1;                                                    // engine: from its data inputs
     bool linked = false, dry = false, glowing = false, venting = false, shaft = false;
     double seen = 0, warned = 0, vent_logged = 0, last_water = -1;
 };
@@ -99,6 +104,22 @@ void hk_imp_tick(void* self, void* vehicle, void* scene) {
     reinterpret_cast<imp_tick_t>(h_imp_tick.original)(self, vehicle, scene);
 }
 
+// The impeller class's data channels: our Steam Engine adds its two inputs (the stock channels stay as they are).
+using get_f64_t = void (*)(double** ret, void* self, const anymaker::gc_string_view* name);
+void hk_imp_data(double** ret, void* self, const anymaker::gc_string_view* name) {
+    reinterpret_cast<get_f64_t>(h_imp_data.original)(ret, self, name);
+    if (!ret || *ret || !self || !name || !anymaker::readable(static_cast<uint8_t*>(self) + off::component_definition, 8)) return;
+    const void* def = rd<const void*>(static_cast<uint8_t*>(self), off::component_definition);
+    if (!def_engine.load()) { auto e = T.part_defs.find("apoc_steam_engine"); if (e != T.part_defs.end()) def_engine = e->second; }
+    if (!def || def != def_engine.load()) return;
+    std::string_view n = name->view();
+    if (n == S::kEngineInThrottle) *ret = &data_in[self].throttle;
+    else if (n == S::kEngineInGovernor) *ret = &data_in[self].governor;
+    else return;
+    static int logs = 6;
+    if (logs-- > 0) log(0, "APOC_STEAM data_input=%.*s (a microcontroller or data link asked for it)", int(n.size()), n.data());
+}
+
 void install() {
     auto fn = [](const anymaker::func_desc& d) { return route::function(d); };
     auto glob = [](const anymaker::global_desc& d) { return anymaker::experimental::global(d); };
@@ -118,8 +139,14 @@ void install() {
     bool ok = ready && right && h_imp_tick.install(cell, (void*)&hk_imp_tick);
     log(ok ? 0 : 1, "APOC_HOOK steam_impeller=%d (cell=%d right=%d): %s", ok ? 1 : 0, !!cell, right ? 1 : 0,
         ok ? "the stock impeller tick skips the Firebox and Steam Engine" : "the stock impeller tick also runs on them (some drag and backflow)");
+    void** dcell = route::cell(bind::centrifugal_get_data_f64);
+    void* dnow = dcell && anymaker::readable(dcell, 8) ? *dcell : nullptr;
+    bool dright = dnow && (route::code_is(dnow, bind::centrifugal_get_data_f64.code_sig) || route::in_other_module(dnow));
+    bool dok = dright && h_imp_data.install(dcell, (void*)&hk_imp_data);
+    log(dok ? 0 : 1, "APOC_HOOK steam_data_in=%d (cell=%d right=%d): %s", dok ? 1 : 0, !!dcell, dright ? 1 : 0,
+        dok ? "a microcontroller can write the Steam Engine's throttle and governor" : "the Steam Engine takes its regulator and governor from its menu only");
 }
-void remove() { h_imp_tick.remove((void*)&hk_imp_tick); }
+void remove() { h_imp_data.remove((void*)&hk_imp_data); h_imp_tick.remove((void*)&hk_imp_tick); }
 
 // ------------------------------------------------------------------ the tick
 struct Live { const Placed* p; uint8_t* comp; };
@@ -239,8 +266,16 @@ void tick(uint8_t* scene) {
         double rps = 0;
         if (shaft) get_rps(&rps, shaft);
         if (!std::isfinite(rps)) rps = 0;
+        DataIn* di = nullptr;
+        { auto d = data_in.find(e.comp); if (d != data_in.end()) di = &d->second; }
+        if (di && di->key.empty()) di->key = e.p->key;
+        else if (di && di->key != e.p->key) { di->key = e.p->key; di->throttle = -1; di->governor = -1; }   // a new part at a freed address
         S::EngineIn in;
-        in.p_in = pressure_of(chest); in.p_out = pressure_of(exhaust); in.rps = rps; in.throttle = st.throttle; in.governor = st.governor; in.dt = dt;
+        in.p_in = pressure_of(chest); in.p_out = pressure_of(exhaust); in.rps = rps; in.dt = dt;
+        in.throttle = di ? S::data_or(di->throttle, st.throttle, 0, 1) : st.throttle;
+        in.governor = di ? S::data_or(di->governor, st.governor, 0, S::kMaxRps) : st.governor;
+        r.mc_throttle = di && di->throttle >= 0 ? in.throttle : -1;
+        r.mc_governor = di && di->governor >= 0 ? in.governor : -1;
         in.steam_avail_l = std::max(0.0, volume_of(chest) - capacity_of(chest) * std::max(1.0, in.p_out));
         S::EngineOut o = shaft ? S::engine_step(in) : S::EngineOut{};
         if (o.steam_l > 0) gas_move(chest, exhaust, &o.steam_l);
@@ -319,9 +354,13 @@ L::Screen panel(const Placed& p, const std::vector<L::Have>& have) {
             info("Exhaust: " + kpa(r->p_out), r->p_out > 2 ? "Backed up: lead the exhaust (the side of the cylinder) to a Gas Vent." : "Venting freely.");
             if (!r->shaft) info("No crankshaft", "The torque node wasn't found: see the log.");
         }
+        if (r && (r->mc_throttle >= 0 || r->mc_governor >= 0))
+            info("Microcontroller in charge", (r->mc_throttle >= 0 ? "regulator " + pct(r->mc_throttle) : std::string("regulator from the menu")) + ", " +
+                 (r->mc_governor >= 0 ? (r->mc_governor > 0 ? num("governor %.1f rev/s", r->mc_governor) : std::string("governor off")) : std::string("governor from the menu")) +
+                 ". Setting one here hands it back to the menu until the controller writes again.");
         for (int t : {0, 25, 50, 75, 100}) set("Regulator " + std::to_string(t) + "%", S::Setting::Throttle, t, std::lround(st.throttle * 100) == t);
         for (int g : {0, 8, 12, 16, 20, 25}) set(g ? "Governor " + std::to_string(g) + " rev/s" : std::string("Governor off"), S::Setting::Governor, g, std::lround(st.governor) == g);
-        s.footer = "Belt or shaft its crankshaft face to an Alternator, gearbox or wheels. Data port: pressure (kPa), power (W), rps.";
+        s.footer = "Belt or shaft its crankshaft face to an Alternator, gearbox or wheels. Data port: pressure (kPa), power (W), rps out; throttle (0-1) and governor (rev/s) in.";
     }
     s.tabs.push_back(std::move(main));
     return s;
@@ -339,6 +378,11 @@ void setting(uint8_t* peer, int32_t peer_id, const Placed& p, const L::Request& 
         if (!take_items(inventory, carry, take)) return;
     }
     if (!S::apply_setting(st, p.def->kind, q.a, q.b)) return;
+    for (auto& [comp, d] : data_in) {   // the menu takes the setting back from a microcontroller (until it writes again)
+        if (d.key != p.key) continue;
+        if (S::Setting(q.a) == S::Setting::Throttle) d.throttle = -1;
+        if (S::Setting(q.a) == S::Setting::Governor) d.governor = -1;
+    }
     T.dirty = true;
     log(0, "APOC_STEAM set part=%s setting=%d value=%d peer=%d", p.key.c_str(), q.a, q.b, peer_id);
     if (S::Setting(q.a) == S::Setting::Repair) toast(peer_id, "Boiler re-plated.");

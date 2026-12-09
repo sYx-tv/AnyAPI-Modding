@@ -199,7 +199,12 @@ int main() {
             }
             int want_ports = 0;
             for (const auto& f : S::steam_faces(p)) if (!f.node && f.port != L::Port::Torque) ++want_ports;
-            CHECK(torque == (cls == "gas_pump_centrifugal" ? 1 : 0) && ports == want_ports && mounts == p.cells[0] * p.cells[2]);
+            // The firebox's dead shaft takes one bottom cell (no mounting face under it); the others mount on every cell.
+            CHECK(torque == (cls == "gas_pump_centrifugal" ? 1 : 0) && ports == want_ports && mounts == p.cells[0] * p.cells[2] - (p.kind == L::PartKind::Firebox ? 1 : 0));
+            for (const auto& s : v.get("surfaces").array) {   // the stock torque face format: id "torque", pos, dir, type, nothing else
+                if (s.get("type").text != "torque") continue;
+                CHECK(s.get("id").text == "torque" && s.get("pos").array.size() == 3 && s.object.count("dir") && s.object.size() == 4);
+            }
             CHECK(int(v.get("mateable_port_types").number) == L::mate_bits(S::steam_faces(p)));
             // APOC_PORTS: every input and output has its face, on the boundary, on the shipped look's fitting.
             auto faces = S::steam_faces(p);
@@ -214,6 +219,9 @@ int main() {
                 CHECK(has(L::Port::Gas, true, 4) && has(L::Port::Gas, true, 3) && has(L::Port::Data, false, -1) && has(L::Port::Torque, false, -1));
                 CHECK(faces[0].y <= 2 && faces[0].z == 0);              // air in low on the front
                 CHECK(faces[1].y == p.cells[1] - 1);                    // flue out on top
+                for (const auto& f : faces) if (f.port == L::Port::Torque) {   // the dead shaft: underneath, inside the footprint
+                    CHECK(f.dir == 2 && f.y == 0 && f.x > 0 && f.x < p.cells[0] - 1 && f.z > 0 && f.z < p.cells[2] - 1);
+                }
             } else if (p.kind == L::PartKind::Boiler) {
                 CHECK(has(L::Port::Gas, false, 3) && has(L::Port::Liquid, false, -1) && has(L::Port::Data, false, -1));
                 for (const auto& f : faces) {
@@ -222,6 +230,17 @@ int main() {
                 }
             } else {
                 CHECK(has(L::Port::Gas, true, 3) && has(L::Port::Gas, true, 4) && has(L::Port::Torque, false, 5) && has(L::Port::Data, false, -1));
+            }
+            {   // APOC_STEAM: the engine's data plate takes a microcontroller's throttle and governor (stock input format)
+                int inputs = 0; bool throttle = false, governor = false;
+                for (const auto& d : v.get("data_descriptors").array) {
+                    if (d.get("type").text != "type_f64_input") continue;
+                    ++inputs;
+                    throttle = throttle || d.get("name").text == S::kEngineInThrottle;
+                    governor = governor || d.get("name").text == S::kEngineInGovernor;
+                }
+                if (p.kind == L::PartKind::SteamEngine) CHECK(inputs == 2 && throttle && governor);
+                else CHECK(inputs == 0);
             }
             CHECK(v.get("logic_nodes").array.size() == (cls == "gas_pump_centrifugal" ? 2u : 0u));
             CHECK(v.get("inspection_geometry").array.size() == (cls == "gas_pump_centrifugal" ? 1u : 2u));
@@ -240,6 +259,11 @@ int main() {
             CHECK(looks::build_steam_picked(picked, p.id, p.cells, 1.0 / 12));
         }
         CHECK(parts == 3);
+    }
+    // ---- data inputs win over the menu once written, clamped; -1 (never written) or negative falls back to the menu
+    {
+        CHECK(S::data_or(-1, 0.4, 0, 1) == 0.4 && S::data_or(0.75, 0.4, 0, 1) == 0.75 && S::data_or(3, 0.4, 0, 1) == 1);
+        CHECK(S::data_or(0, 12, 0, S::kMaxRps) == 0 && S::data_or(99, 12, 0, S::kMaxRps) == S::kMaxRps && S::data_or(NAN, 12, 0, S::kMaxRps) == 12);
     }
     std::printf("anyapocalypse_steam: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     return failures ? 1 : 0;

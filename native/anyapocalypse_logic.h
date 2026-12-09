@@ -1223,12 +1223,8 @@ inline double failure_chance(const Wear& w, double dt, double load) {
     double c = (70 - w.condition) / 70.0;   // 0 at 70%, 1 at 0%
     return std::min(1.0, base * (0.2 + 2.5 * c * c) * (0.3 + load) * dt / 3600.0 * 4);
 }
-// What wear does to output: power falls off below 50% condition, down to 70% at 0.
-inline double wear_power(const Wear& w) {
-    double p = quality_stats(w.quality).power;
-    if (w.condition < 50) p *= 0.7 + 0.3 * (w.condition / 50.0);
-    return p;
-}
+// What wear does to output (APOC_WEAR, see wear_fx below): the grade's power times the wear curve, 60% at 0.
+inline double wear_power(const Wear& w);
 // A bench repair: back to the top, and the top drops 5 points each time (parts eventually need replacing).
 inline std::vector<Stack> repair_cost(const Wear& w, bool engine_like) {
     int missing = int(std::ceil((w.top - w.condition) / 10.0));
@@ -1242,6 +1238,133 @@ inline void repair(Wear& w) {
     w.condition = w.top;
     w.top = std::max(20.0, w.top - 5);
     ++w.repairs;
+}
+
+// ------------------------------------------------------------------ APOC_WEAR: real wear on stock mechanical parts
+// Nate's design: found gear is worn or broken, every mechanical vehicle part wears with use, and the grade (crafted
+// roll or found roll) sets reliability and power. The host keeps a Wear record per placed stock part ("v<vehicle>/
+// c<component>", saved like fuel and plots) and scales the game's own per-tick outputs with wear_fx:
+//   engine      power (the torque it hands the drivetrain), misfires, and now and then a stall when badly worn
+//   gearbox     slip: the torque node's clutch factor, so a worn box loses some drive
+//   battery     capacity: charge above the worn capacity is lost
+//   alternator  output: the energy it makes per tick (it still takes the same torque: it runs hotter, less useful)
+//   wheel, differential, pump, turbo, motor: wear and show their condition; no safe output to scale yet (tyre grip
+//               has no field on the part; pumps and turbos move gas inside the stock tick)
+// Moderate by design (Nate: fun, not punishing): a fully worn engine still makes 60% and misfires about 5% of the time.
+enum class WearKind : int { None, Engine, Gearbox, Differential, Wheel, Alternator, Motor, Pump, Turbo, Battery, Count };
+inline constexpr const char* kWearKindNames[] = {"Part", "Engine", "Gearbox", "Differential", "Wheel and tyre", "Alternator", "Electric motor", "Pump", "Turbo", "Battery"};
+inline const char* wear_kind_name(WearKind k) { int i = int(k); return i >= 0 && i < int(WearKind::Count) ? kWearKindNames[i] : "Part"; }
+// The stock class of a part, as its definition names it, to what wears on it.
+inline WearKind wear_kind(const std::string& cls) {
+    if (cls == "engine" || cls == "jet_engine_combustion") return WearKind::Engine;
+    if (cls == "gearbox" || cls == "gearbox_b" || cls == "gearbox_c" || cls == "gearbox_fixed_ratio" || cls == "pivot_gearbox" || cls == "pivot_gearbox_b" ||
+        cls == "jet_engine_gearbox" || cls == "jet_engine_gearbox_nose" || cls == "clutch")
+        return WearKind::Gearbox;
+    if (cls == "differential_gearbox") return WearKind::Differential;
+    if (cls == "wheel" || cls == "wheel_hydraulic" || cls.rfind("roller_wheel_", 0) == 0) return WearKind::Wheel;
+    if (cls == "alternator") return WearKind::Alternator;
+    if (cls == "motor") return WearKind::Motor;
+    if (cls == "gas_pump" || cls == "liquid_pump") return WearKind::Pump;
+    if (cls == "gas_pump_centrifugal") return WearKind::Turbo;
+    if (cls == "battery") return WearKind::Battery;
+    return WearKind::None;
+}
+// How fast each kind wears against an engine at the same load (gearboxes and bearings outlast the engine).
+inline double wear_rate(WearKind k) {
+    switch (k) {
+        case WearKind::Engine: return 1.0;
+        case WearKind::Turbo: return 0.9;
+        case WearKind::Wheel: return 0.8;
+        case WearKind::Gearbox: case WearKind::Pump: return 0.6;
+        case WearKind::Differential: case WearKind::Alternator: case WearKind::Motor: return 0.5;
+        default: return 0.5;
+    }
+}
+// The grade's reliability: how much more (or less) often a worn part of this grade misbehaves (Standard 1).
+inline double reliability(Quality q) {
+    switch (q) {
+        case Quality::Junk: return 1.5;
+        case Quality::Worn: return 1.2;
+        case Quality::Fine: return 0.8;
+        case Quality::Military: return 0.6;
+        default: return 1.0;
+    }
+}
+inline double wear_fraction(const Wear& w) { return std::max(0.0, std::min(1.0, 1.0 - w.condition / 100.0)); }
+inline constexpr double kMisfireSeconds = 0.25;    // one misfire: no drive for this long
+inline constexpr double kStallSeconds = 2.0;       // a stall: no fuel long enough that an idling engine dies (stock: under 6 rps)
+struct WearFx {
+    double power = 1;          // engines, alternators: output multiplier (grade x wear)
+    double misfire_rate = 0;   // engines: misfires per second
+    double stall_rate = 0;     // engines: stalls per second
+    double slip = 0;           // gearboxes: share of the clutch factor lost
+    double capacity = 1;       // batteries: usable share of the capacity
+};
+// The effects of a part's wear and grade. Wear under 30% does nothing but the grade's few percent; past that it
+// ramps in: at 100% wear an engine makes 60% (times the grade), misfires about 5% of the time (x reliability) and
+// stalls about once every 8 minutes of running; a gearbox slips 25%; a battery holds 60%.
+inline WearFx wear_fx(const Wear& w, WearKind k) {
+    WearFx fx;
+    double x = wear_fraction(w), rel = reliability(w.quality);
+    double ramp = std::max(0.0, (x - 0.3) / 0.7);              // 0 up to 30% wear, 1 at 100%
+    double grade = quality_stats(w.quality).power;
+    double curve = 1.0 - 0.4 * std::pow(x, 1.5);               // 100% at new, 86% at half, 60% at 100% wear
+    if (k == WearKind::Engine || k == WearKind::Alternator || k == WearKind::Motor || k == WearKind::Turbo || k == WearKind::Pump) fx.power = grade * curve;
+    if (k == WearKind::Engine) {
+        double share = std::min(0.08, 0.05 * ramp * ramp * rel);   // share of the time misfiring
+        fx.misfire_rate = share / kMisfireSeconds;
+        fx.stall_rate = x > 0.85 ? 0.002 * (x - 0.85) / 0.15 * rel : 0;
+    }
+    if (k == WearKind::Gearbox) fx.slip = std::min(0.35, 0.25 * ramp * ramp * rel);
+    if (k == WearKind::Battery) fx.capacity = std::max(0.5, std::min(1.0, curve * std::min(1.0, grade)));
+    return fx;
+}
+inline double wear_power(const Wear& w) { return wear_fx(w, WearKind::Engine).power; }
+// The engine's work this tick after wear: what the tick added to a value (a torque node's pending rev/s, the engine's
+// own speed) scaled by power, nothing while misfiring. `spin` is the shaft's speed before the tick: only a push the
+// way it already turns (or any push from standstill) is drive; drag the other way passes untouched (a worn engine is
+// weaker, not a brake).
+inline double scale_gain(double before, double after, double spin, double power, bool misfiring) {
+    if (!std::isfinite(before) || !std::isfinite(after) || !std::isfinite(spin)) return after;
+    double gain = after - before;
+    double dir = std::fabs(spin) > 1e-6 ? (spin > 0 ? 1.0 : -1.0) : (gain >= 0 ? 1.0 : -1.0);
+    if (gain * dir <= 0) return after;
+    return before + gain * (misfiring ? 0.0 : std::max(0.0, std::min(1.2, power)));
+}
+// The clutch factor a worn gearbox's torque node gets after the stock tick set it.
+inline double slipped_clutch(double clutch, double slip) { return std::isfinite(clutch) ? clutch * (1.0 - std::max(0.0, std::min(0.9, slip))) : clutch; }
+// A battery: the charge it can hold after wear.
+inline double battery_cap(double energy, double capacity, double share) {
+    if (!std::isfinite(energy) || !std::isfinite(capacity) || capacity <= 0) return energy;
+    return std::min(energy, capacity * std::max(0.0, std::min(1.0, share)));
+}
+// Battery wear from use: about 500 full charge cycles from new to worn out (load is |energy moved| / capacity).
+inline void battery_wear(Wear& w, double moved_share, double dt) {
+    double cycles = std::max(0.0, std::min(2.0, moved_share)) / 2.0;   // a charge and a discharge = one cycle
+    double q = w.quality == Quality::Military ? 0.6 : w.quality == Quality::Fine ? 0.8 : w.quality == Quality::Junk ? 1.5 : w.quality == Quality::Worn ? 1.2 : 1.0;
+    w.condition = std::max(0.0, w.condition - cycles * 100.0 / 500.0 * q);
+    w.hours += std::max(0.0, dt) / 3600.0;
+}
+// Found parts come pre-worn (Nate), better the deeper the tier they turn up at: tier 0-1 town junk 35-80% of the
+// grade's top condition, tier 4-5 (bunker and military gear) 55-95%.
+inline double found_condition(Quality q, uint64_t roll, int tier) {
+    double top = quality_stats(q).top_condition;
+    double t = std::max(0, std::min(5, tier)) / 5.0;
+    double lo = 0.35 + 0.2 * t, hi = 0.8 + 0.15 * t;
+    return std::max(10.0, top * (lo + (hi - lo) * unit(mix(roll ^ 0x77u))));
+}
+// What a repair takes for each kind: steel and lubricant for the moving metal, rubber for tyres, copper and wiring
+// for the electric parts, all scaled to the wear (one lot per 10 points missing).
+inline std::vector<Stack> repair_cost_for(const Wear& w, WearKind k) {
+    int missing = int(std::ceil((w.top - w.condition) / 10.0));
+    if (missing <= 0) return {};
+    switch (k) {
+        case WearKind::Wheel: return {{"apoc_rubber", std::max(1, (missing + 1) / 2)}, {"apoc_scrap_metal", std::max(1, missing / 3)}};
+        case WearKind::Battery: return {{"apoc_copper", std::max(1, missing / 3)}, {"apoc_plastic", std::max(1, missing / 4)}};
+        case WearKind::Alternator: case WearKind::Motor: return {{"apoc_copper", std::max(1, missing / 3)}, {"apoc_wiring", std::max(1, missing / 3)}, {"apoc_lubricant", 1}};
+        case WearKind::Engine: case WearKind::Gearbox: case WearKind::Differential: case WearKind::Pump: case WearKind::Turbo: return repair_cost(w, true);
+        default: return repair_cost(w, false);
+    }
 }
 
 // ------------------------------------------------------------------ gathering

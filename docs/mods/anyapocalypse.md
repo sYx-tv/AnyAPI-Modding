@@ -22,8 +22,16 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
 - **Salvage**: wrench, grinder, torch and pry bar on map props (fences, signs, bins...); each spot has a small
   budget; noise pulls zombies. The map has no wrecks, so vehicle salvage is off until spawned wrecks land (Nate
   picked "props now, wrecks later", 2026-12-09).
-- **Quality and wear**: engines get a grade and a condition once they run, wear with use and heat, and are repaired
-  at a bench (each repair lowers the top). Crafted parts roll a grade; mastery improves it.
+- **Quality and wear** (APOC_WEAR in the log): every stock mechanical part (engines, gearboxes, differentials,
+  wheels, alternators, motors, pumps, turbos, batteries) gets a grade and a condition once it's used, and wears with
+  use: speed, an engine's throttle, heat and the rev limiter; batteries by charge cycles. Wear is real: a worn engine
+  makes less drive (100% worn = 60%) and misfires (about 5% of the time at 100%, a stall now and then past 85%), a
+  worn gearbox slips (up to 25%), a worn battery holds less (down to 60%), a worn alternator charges less. Wheels,
+  pumps, turbos and motors wear and show it, with no effect yet. Grades (Junk, Worn, Standard, Fine, Military) move
+  power a few percent and how often a worn part misbehaves. Found parts come pre-worn (better at higher tiers);
+  crafted ones start new. Look at a part close up and press E for its condition, or use the Workshop's Repair tab;
+  repairs need a Workbench or Machine Shop, cost materials scaled to the wear, and lower the top each time. Host
+  only (co-op: the host's wear applies to everyone's vehicles).
 - **Zombies**: Armoured, Screamer, Crawler, Bloater, Brute (clones of stock kinds).
 - **Bunkers**: extra bunker-only materials and blueprints per room, about 1 in 15 rooms a vault.
 - **Quarry pins**: with AnyMap installed, every quarry within 2 km shows as a red pin on the map (worked out from
@@ -48,7 +56,7 @@ our items; the log shows `APOC_POSE` once per item (`left stock` if it ever give
 
 ## Not in 0.1.0 yet
 
-Wear effects (a worn engine only warns), eating raw food making you sick, trees falling over, real looks, boss
+Wear effects on tyre grip, pumps and turbos, eating raw food making you sick, trees falling over, real looks, boss
 rooms, encumbrance, vehicle drills.
 
 ## Checks

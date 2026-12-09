@@ -128,11 +128,11 @@ inline bool build_steam(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
             Cy({air.x, air.y, 0.0}, {air.x, air.y, 0.02}, 0.055, iron, 18);              // spinner damper round the intake
             for (int i = 0; i < 6; ++i) { double a = i * pi / 3; k.rod({air.x + 0.035 * std::cos(a), air.y + 0.035 * std::sin(a), -0.002}, {air.x + 0.035 * std::cos(a), air.y + 0.035 * std::sin(a), 0.0}, 0.01, soot, 6); }
             pipe_stub(air, {0, 0, -1}, 0.028);
-            // Flue collar and the back boss for the class's shaft.
+            // Flue collar, and the class's shaft stub under the ash pit (its torque face, out of reach under the base).
             k.tube({flue.x, H - 0.06, flue.z}, {flue.x, flue.y, flue.z}, 0.09, 0.06, iron, 16);
             ring({flue.x, H - 0.05, flue.z}, {0, 1, 0}, 0.09, 0.012, iron_hi, 20);
             pipe_stub(flue, {0, 1, 0}, 0.03);
-            Cy({shaft.x, shaft.y, D - 0.05}, {shaft.x, shaft.y, shaft.z}, 0.03, iron_hi, 10);
+            Cy({shaft.x, 0.1, shaft.z}, {shaft.x, shaft.y, shaft.z}, 0.03, iron_hi, 10);
             for (double x : {0.06, W - 0.06}) rivet_line({x, 0.24, 0.04}, {x, H - 0.12, 0.04}, 6, iron_hi);   // bolt heads up the front
         } else {        // B: round cast-iron pot-belly
             const double cx = W / 2, cz = D / 2, R = std::min(W, D) * 0.42;
@@ -163,7 +163,7 @@ inline bool build_steam(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
             pipe_stub(air, {0, 0, -1}, 0.028);
             k.tube({flue.x, H - 0.1, flue.z}, {flue.x, flue.y, flue.z}, 0.075, 0.06, iron, 16);
             pipe_stub(flue, {0, 1, 0}, 0.03);
-            k.tube({shaft.x, shaft.y, cz + R * 0.7}, {shaft.x, shaft.y, shaft.z}, 0.03, 0.03, iron_hi, 10);
+            Cy({shaft.x, 0.1, shaft.z}, {shaft.x, shaft.y, shaft.z}, 0.03, iron_hi, 10);   // shaft stub under the ash base
             for (int i = 0; i < 12; ++i) { double a = 2 * pi * i / 12; k.rod({cx + R * 0.93 * std::cos(a), 0.4, cz + R * 0.93 * std::sin(a)}, {cx + R * 0.82 * std::cos(a), H - 0.2, cz + R * 0.82 * std::sin(a)}, 0.008, iron_hi, 5); }   // cast ribs
         }
     } else if (id == "apoc_steam_boiler") {
