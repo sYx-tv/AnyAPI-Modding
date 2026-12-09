@@ -878,7 +878,8 @@ inline bool build(MeshBuilder& mb, const std::string& id, int v) {
 inline int picked(const std::string& id) {
     static const char* const b_ids[] = {"apoc_sand", "apoc_copper", "apoc_aluminium", "apoc_gunpowder", "apoc_biofuel", "apoc_military_alloy",
                                         "apoc_tomato", "apoc_cooked_meat", "apoc_stew", "apoc_sledgehammer", "apoc_angle_grinder",
-                                        "apoc_cutting_torch", "apoc_spear", "apoc_pipe_shotgun", "apoc_scrap_rifle"};
+                                        "apoc_cutting_torch", "apoc_spear", "apoc_pipe_shotgun", "apoc_scrap_rifle",
+                                        "apoc_composite_plate", "apoc_servo_actuator", "apoc_antiviral_serum", "apoc_gun_stock"};   // + Nate 2026-12-09 bunker/gun picks
     for (const char* b : b_ids) if (id == b) return 1;
     return 0;
 }

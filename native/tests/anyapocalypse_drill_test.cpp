@@ -135,7 +135,7 @@ int main() {
             }
             CHECK(n[0] > 200 && n[1] > 200 && n[0] != n[1]);
             anylaser::MeshBuilder picked;
-            CHECK(looks::build_drill_picked(picked, id, p->cells, c) && picked.verts.size() >= n[0]);
+            CHECK(looks::build_drill_picked(picked, id, p->cells, c) && picked.verts.size() >= n[looks::picked_drill(id)]);
         }
         anylaser::MeshBuilder none;
         CHECK(!looks::build_drill(none, "apoc_nothing", 0, {1, 1, 1}));

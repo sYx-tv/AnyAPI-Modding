@@ -959,11 +959,11 @@ int main() {
         for (const auto& g : kGuns) has(g.id);
         for (const auto& x : kExtraItems) if (x.look) has(x.id);
         CHECK(looked == total);
-        // APOC_VAULT looks: both designs for each new material, the serum and the strongboxes; design A ships until Nate picks.
+        // APOC_VAULT looks: both designs for each new material, the serum and the strongboxes; Nate picked 2B, 3B, 5B, rest A.
         for (const char* id : {"apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator", "apoc_reactor_core", "apoc_antiviral_serum",
                                "apoc_vault_case_0", "apoc_vault_case_1", "apoc_vault_case_2"}) {
             for (int v = 0; v < 2; ++v) { anylaser::MeshBuilder mb; CHECK(anyapocalypse::looks::build(mb, id, v) && !mb.verts.empty()); }
-            CHECK(anyapocalypse::looks::picked(id) == 0);
+            const std::string sid = id; CHECK(anyapocalypse::looks::picked(id) == ((sid == "apoc_composite_plate" || sid == "apoc_servo_actuator" || sid == "apoc_antiviral_serum") ? 1 : 0));   // Nate 2026-12-09 picks
         }
         for (int v = 0; v < 2; ++v) {
             anylaser::MeshBuilder mb;

@@ -151,7 +151,7 @@ inline bool build_drill(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
     }
     return false;
 }
-inline int picked_drill(const std::string&) { return 0; }   // A until Nate picks (sheet: looks/drills.png)
+inline int picked_drill(const std::string& id) { return id == "apoc_ore_bin" ? 1 : 0; }   // Nate 2026-12-09: drill head A, ore bin B
 inline bool build_drill_picked(MeshBuilder& mb, const std::string& id, const int cells[3], double cell) {
     if (!build_drill(mb, id, picked_drill(id), {cells[0] * cell, cells[1] * cell, cells[2] * cell})) return false;
     if (const logic::PartDef* p = logic::part_def(id)) add_port_fittings(mb, anyapocalypse::drill::drill_faces(*p), cell);   // APOC_PORTS: the data port's fitting
