@@ -56,6 +56,7 @@
 #include "anyapocalypse_drills.h"
 #include "anyapocalypse_drill_mesh.h"
 #include "anyapocalypse_boss_looks.h"
+#include "anyapocalypse_custom_zombies.h"
 #include "anyapocalypse_drill_bindings.h"
 #include "steam_messages.h"
 #include "route_cell.h"
@@ -571,6 +572,63 @@ std::string write_boss_anim(const std::filesystem::path& game, const L::BossDef&
     return rel;
 }
 
+// APOC_CUSTOM_ZOMBIE: the player's own zombie models (anyapocalypse_custom_zombies.h). Every <look>_<name>.glb in
+// AnyApocalypse/zombies (created here, like AnyModelLab's folder) with its optional <same>.txt becomes the kind
+// apoc_custom_<name>: skinned onto the player's own stock <look>.anim, written to rom/animations/apoc/<id>.anim
+// (+ _lod), its definition (the stock kind's, the .txt stats) added to `entries`, so it loads through the same
+// apoc_zombies.json and the one zombie-definition hook. A <name>.report.txt beside each model says OK / FAILED.
+int write_custom_zombies(const std::filesystem::path& game, const std::string& text, const assetjson::Value& root, std::vector<std::string>& entries) {
+    namespace C = customz;
+    std::error_code ec;
+    std::filesystem::path dir = g_data_dir / L"zombies", out_dir = game / L"rom" / L"animations" / L"apoc";
+    std::filesystem::create_directories(dir, ec);
+    std::vector<std::filesystem::path> files;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        std::string ext = utf8(e.path().extension());
+        for (char& c : ext) c = char(std::tolower((unsigned char)c));
+        if (e.is_regular_file(ec) && ext == ".glb") files.push_back(e.path());
+    }
+    std::sort(files.begin(), files.end());
+    if (files.size() > C::kMaxModels) { log(1, "APOC_CUSTOM_ZOMBIE models=%zu only the first %zu are read", files.size(), C::kMaxModels); files.resize(C::kMaxModels); }
+    std::set<std::string> ids;
+    int added = 0;
+    for (const auto& path : files) {
+        std::string file = utf8(path.filename());
+        auto beside = [&](const wchar_t* ext) { std::filesystem::path p = path; p.replace_extension(); p += ext; return p; };
+        C::Built b;
+        double spawn = 0;
+        try {
+            std::string look = C::look_of(C::stem_id(file));
+            std::string stock = look.empty() ? std::string() : read_text(game / L"rom" / wide(C::stock_anim_path(look)));
+            auto size = std::filesystem::file_size(path, ec);
+            std::string glb = !ec && size <= C::kMaxFileBytes ? read_text(path) : std::string();
+            if (!look.empty() && glb.empty()) b.error = "the model could not be read (or is over 64 MB)";
+            else b = C::build(file, stock, glb);
+            if (b.ok() && !ids.insert(b.id).second) b.error = "another model already makes " + b.id + "; give this one another name";
+            std::string rel = "animations/apoc/" + b.id + ".anim";
+            if (b.ok()) {
+                std::filesystem::create_directories(out_dir, ec);
+                if (!write_text(out_dir / wide(b.id + ".anim"), std::string(b.anim.begin(), b.anim.end())) ||
+                    !write_text(out_dir / wide(b.id + "_lod.anim"), std::string(b.lod.begin(), b.lod.end())))
+                    b.error = "could not write into rom/animations/apoc";
+            }
+            if (b.ok()) {
+                std::string err;
+                std::string entry = C::definition_entry(text, root, b.id, b.name, rel, C::parse_settings(read_text(beside(L".txt"))), b.kind, spawn, err);
+                if (entry.empty()) b.error = err; else { entries.push_back(entry); ++added; }
+            }
+        } catch (const std::exception& e) { b.error = std::string("unexpected error: ") + e.what(); }
+        std::string rep = C::report(file, b, spawn);
+        write_text(beside(L".report.txt"), rep);
+        if (b.ok())
+            log(b.warnings.empty() ? 0 : 1, "APOC_CUSTOM_ZOMBIE file=%s ok=1 id=%s name=%s look=%s tris=%zu far_vertices=%zu spawn=%.3f warnings=%zu",
+                file.c_str(), b.id.c_str(), b.name.c_str(), b.look.c_str(), b.triangles, b.far_vertices, spawn, b.warnings.size());
+        else log(1, "APOC_CUSTOM_ZOMBIE file=%s ok=0 reason=%s", file.c_str(), b.error.c_str());
+    }
+    log(0, "APOC_CUSTOM_ZOMBIE kinds=%d/%zu folder=%s spawn_boost=%.1f", added, files.size(), utf8(dir).c_str(), C::kCustomZombieSpawnBoost);
+    return added;
+}
+
 // Zombie kinds: clones of a stock kind with health, speed and damage scaled. Keys a stock entry leaves out take
 // the game's defaults, so the stock values are read with those defaults (zombie_definitions.schema.md).
 bool write_zombies(const std::filesystem::path& game) {
@@ -657,6 +715,7 @@ bool write_zombies(const std::filesystem::path& game) {
         }
     }
     log(guards == L::kBunkerCount ? 0 : 1, "APOC_VAULT guards=%d/%d", guards, L::kBunkerCount);
+    write_custom_zombies(game, text, root, entries);
     if (entries.empty()) { log(1, "APOC_ZOMBIES ok=0 reason=no_base_kinds"); return false; }
     std::string out = "{\n  \"definitions\": [\n";
     for (size_t i = 0; i < entries.size(); ++i) out += entries[i] + (i + 1 < entries.size() ? ",\n" : "\n");
@@ -770,6 +829,10 @@ void hk_part_add(void* container, const void* file) {
     static std::atomic<int> logs{4};
     if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, "APOC_PARTS added=%d found_after=%d", ok ? 1 : 0, find_part_def(container, L::kParts[0].id) ? 1 : 0);
 }
+// One file (apoc_zombies.json) for every kind we add, custom zombies included. Chaining with AnyModelLab (which
+// hooks the same _add_definitions cell for its own zombie looks): cell_hook keeps whichever hook was there as
+// `original`, so the stock file always reaches both mods; each mod adds its own file once, guarded by its
+// thread-local flag and by "is our first kind already in the container", so neither adds twice through the other.
 void hk_zombie_add(void* container, const void* file) {
     reinterpret_cast<add2_t>(h_zombie_add.original)(container, file);
     auto* vec = static_cast<const uint8_t*>(container) + 8;

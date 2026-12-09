@@ -82,6 +82,21 @@ torch are held at the chest, and the wrench, pry bar, pipe club and cleaver each
 spear, chainsaw, grinder and torch get the stock axe's left hand. The client's `get_item_pose` hook does it, only for
 our items; the log shows `APOC_POSE` once per item (`left stock` if it ever gives up and falls back to the stock pose).
 
+## Custom zombies (your own models)
+
+Put a zombie made in Blender with the AnyModelLab workflow in `AnyAPI and Modding/AnyApocalypse/zombies/` (the
+folder is made at start-up): `<look>_<name>.glb`, where `<look>` is the stock look it was edited from (`zombie_a` ..
+`zombie_x`, or `venom_zombie`), plus an optional `<look>_<name>.txt` with AnyModelLab's settings lines (`kind`,
+`health`, `walk`, `run`, `damage`, `spawn`). At start-up it becomes the zombie kind `apoc_custom_<name>` (shown as
+the name, e.g. `zombie_x_barnaclebob.glb` -> "Barnaclebob"): each vertex takes the bones of the nearest vertex of
+your own stock `<look>.anim`, the result is written to `rom/animations/apoc/apoc_custom_<name>.anim` (+ `_lod`), and
+its definition (the stock definition of its `kind` with your stats) loads with AnyApocalypse's other zombie kinds.
+`spawn` is the weight next to the basic zombie's 1.0; while this is being tried out it is multiplied by
+`kCustomZombieSpawnBoost` = 3 (`native/anyapocalypse_custom_zombies.h`), so `spawn = 1.0` spawns about 3x as often as
+a basic zombie. A `<look>_<name>.report.txt` appears beside each model (OK / FAILED, triangles, warnings) and the log
+has `APOC_CUSTOM_ZOMBIE` lines. Check a model offline with `native/tools/anyapocalypse_custom_zombie_preview.cpp`.
+The models and the written .anim files hold the stock body: they stay on the player's PC, never in the repository.
+
 ## Not in 0.1.0 yet
 
 Wear effects on tyre grip, pumps and turbos, eating raw food making you sick, trees falling over, real looks, boss
@@ -89,4 +104,4 @@ rooms, encumbrance, vehicle drills.
 
 ## Checks
 
-`native/tools/anyapocalypse_check_all.sh` runs the logic, steam, water and threat tests, the balance check and the cloud cross-compile.
+`native/tools/anyapocalypse_check_all.sh` runs the logic, steam, water, threat, drill and custom zombie tests, the balance check and the cloud cross-compile.
