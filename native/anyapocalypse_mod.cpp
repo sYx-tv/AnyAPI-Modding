@@ -98,7 +98,7 @@ constexpr ptrdiff_t engine_temperature = 1432;
 constexpr int kPropertySetSlot = 5;
 constexpr int32_t kStoreSystem = 1;
 constexpr uint32_t kRefDtorRva = 0x4e1b0;
-constexpr uint32_t kGroupTerrain = 1u << 0, kGroupTree = 1u << 1, kGroupVehicle = 1u << 3;
+constexpr uint32_t kGroupTerrain = 1u << 0, kGroupTree = 1u << 1, kGroupVehicle = 1u << 3, kGroupProp = 1u << 4;
 constexpr double kReach = 3.2;                       // metres a melee swing reaches for gathering
 constexpr double kScanRange = 150;                   // vehicles this close to a player are scanned for parts and wear
 
@@ -1300,7 +1300,27 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
         }
         return;
     }
+    const bool salvage_tool = tool == L::Tool::Wrench || tool == L::Tool::Grinder || tool == L::Tool::Torch || tool == L::Tool::PryBar;
+    if ((group & kGroupProp) && salvage_tool) {
+        // Map props (fences, signs, bins, ...): each spot on a 2 m grid has a small budget (Nate 2026-12-09: the map
+        // has no wrecks, so props are what salvage works on for now).
+        std::string pkey = "p" + std::to_string(int64_t(std::floor(at.x / 2))) + "," + std::to_string(int64_t(std::floor(at.z / 2)));
+        int& used = T.world.salvage_used[pkey];
+        const int budget = 6;
+        if (budget - used <= 0) { toast(peer_id, "Nothing left on this one worth taking."); return; }
+        L::SalvageHit s = L::salvage_swing(tool, roll(), budget - used);
+        used += s.cost;
+        T.dirty = true;
+        for (const auto& st : s.got) give(scene, st.id, st.count, drop);
+        if (s.noise > 0 && L::unit(roll()) < s.noise / 300.0) noise_spawn(scene, at, s.noise > 30 ? 2 : 1, "salvage");
+        static int logs = 6;
+        if (logs-- > 0) log(0, "APOC_SALVAGE prop at=(%.0f, %.0f) used=%d/%d got=%d", at.x, at.z, used, budget, int(s.got.size()));
+        return;
+    }
     if (group & kGroupVehicle) {
+        // Vehicle salvage waits for spawned wrecks: the map has none, so it would only strip players' own builds.
+        if (salvage_tool) toast(peer_id, "Salvage works on props for now. Wrecks to strip come in a later build.");
+        return;
         if (tool != L::Tool::Wrench && tool != L::Tool::Grinder && tool != L::Tool::Torch && tool != L::Tool::PryBar) return;
         // The vehicle hit: the nearest one whose parts are near the hit.
         uint8_t* hit_vehicle = nullptr; double nearest = 12 * 12;

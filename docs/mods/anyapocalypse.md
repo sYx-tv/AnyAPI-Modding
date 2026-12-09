@@ -3,7 +3,7 @@
 The survival overhaul, one DLL (`AnyApocalypse.dll`, a bundle): AnyCareer's traders and jobs plus the new
 AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build 26328453).
 
-## What 0.1.0 has (rough first pass of every system)
+## What 0.1.x has (rough first pass of every system)
 
 - **Materials** (38 `apoc_` items, small stacks): logs, stone, ores, coal, sand, crude oil, scrap, planks, steel,
   copper, glass, rubber, plastic, wiring, electronics, gunpowder, fuels, concrete; bunker-only military alloy,
@@ -19,8 +19,9 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
 - **Recipes**: 62 own rows plus one made for most stock parts and items (by category and class).
 - **Gathering** (melee hook): axes and chainsaws chop trees (logs or planks when felled, regrow in 3 days),
   pickaxes and sledges mine rock (stone, plus ore inside random deposits; quarries are richer and guarded).
-- **Salvage**: wrench, grinder, torch and pry bar on wrecks; each wreck has a budget; noise pulls zombies.
-  Vehicles with AnyApocalypse pieces on them are left alone.
+- **Salvage**: wrench, grinder, torch and pry bar on map props (fences, signs, bins...); each spot has a small
+  budget; noise pulls zombies. The map has no wrecks, so vehicle salvage is off until spawned wrecks land (Nate
+  picked "props now, wrecks later", 2026-12-09).
 - **Quality and wear**: engines get a grade and a condition once they run, wear with use and heat, and are repaired
   at a bench (each repair lowers the top). Crafted parts roll a grade; mastery improves it.
 - **Zombies**: Armoured, Screamer, Crawler, Bloater, Brute (clones of stock kinds).
