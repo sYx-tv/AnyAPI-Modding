@@ -26,6 +26,8 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
   at a bench (each repair lowers the top). Crafted parts roll a grade; mastery improves it.
 - **Zombies**: Armoured, Screamer, Crawler, Bloater, Brute (clones of stock kinds).
 - **Bunkers**: extra bunker-only materials and blueprints per room, about 1 in 15 rooms a vault.
+- **Quarry pins**: with AnyMap installed, every quarry within 2 km shows as a red pin on the map (worked out from
+  the world seed on each PC, so joiners see them too).
 - **Body**: cold, heat and infection build faster in overhaul mode.
 - **Save**: `mods/AnyApocalypse/worlds/<seed>.txt` (host).
 

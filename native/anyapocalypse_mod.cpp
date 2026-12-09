@@ -21,6 +21,7 @@
 #include "anyapi_ui_state_v1.h"
 #include "anyapi_world_time_v1.h"
 #include "mod_controls_v1.h"
+#include "anymap_pins_v1.h"
 #include "anyapi_experimental.hpp"
 #include "anyapocalypse_bindings.h"
 #include "anyapocalypse_logic.h"
@@ -29,6 +30,7 @@
 #include "route_cell.h"
 #include "vehicle_reads.h"
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -140,6 +142,7 @@ const AnyUiStateV1* ui;
 const AnyGpuDrawV1* gpu;
 const AnyWorldTimeV1* world_time;
 const AnySessionV1* session;
+const AnyServicesV1* services_api;
 const ModControlsV1* controls;
 uint64_t workshop_action;
 std::atomic<bool> g_stop{false}, g_ready{false};
@@ -224,7 +227,10 @@ bool write_items(const std::filesystem::path& game) {
     int materials = 0, tools = 0, guns = 0;
     for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); if (!e.empty()) { entries.push_back(e); ++materials; } }
     for (const auto& t : L::kTools) {
+        // The table's class first, then any stock melee class (0.1.1: "melee" doesn't exist, so the Pry Bar and Pipe
+        // Club were never made).
         std::string tmpl = stock_entry_of_class(root, text, t.template_class);
+        for (const char* other : {"melee_machete", "melee_knife", "melee_axe"}) if (tmpl.empty()) tmpl = stock_entry_of_class(root, text, other);
         std::string e = tmpl.empty() ? std::string() : L::tool_entry(tmpl, t);
         if (!e.empty()) { entries.push_back(e); ++tools; } else log(1, "APOC_ITEMS tool=%s skipped (no stock %s)", t.id, t.template_class);
     }
@@ -888,6 +894,7 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
         const L::Recipe& r = T.recipes[size_t(i)];
         if (!T.world.knowledge.knows(r)) { ++locked; continue; }
         if (!benches[int(r.bench)]) { ++elsewhere; continue; }
+        if (!T.part_defs.count(r.output) && !T.item_defs.count(r.output)) continue;   // its item didn't load
         std::vector<L::Take> take; std::vector<L::Stack> missing;
         bool ok = L::plan_craft(r, have, take, missing);
         L::Row row;
@@ -911,7 +918,7 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
         auto it = T.recipe_of.find(c.def_id);
         if (it == T.recipe_of.end() || c.def_id == "apoc_blueprint") continue;
         const L::Recipe& r = T.recipes[size_t(it->second)];
-        if (L::material(c.def_id)) continue;   // materials aren't scrapped
+        if (L::material(c.def_id) || c.cls == "ammo_box") continue;   // materials and stacks (ammo) aren't scrapped
         learn.rows.push_back({"Scrap " + name_of(c.def_id), scrap_bench ? "About half its materials back" + std::string(r.blueprint && !T.world.knowledge.knows(r) ? ", and a chance to learn it" : "")
                                                                           : "Needs any bench nearby", "Scrap", L::Act::Scrap, c.id, 0, scrap_bench, c.def_id});
         if (learn.rows.size() > 80) break;
@@ -1008,6 +1015,10 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
 }
 
 // ------------------------------------------------------------------ doing what a button asked
+bool can_make(const std::string& id) {
+    if (T.part_defs.count(id)) return T.part_item_def != nullptr;
+    return T.item_defs.count(id) > 0;
+}
 void craft(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
     if (q.a < 0 || q.a >= int(T.recipes.size())) return;
     const L::Recipe& r = T.recipes[size_t(q.a)];
@@ -1018,6 +1029,7 @@ void craft(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) 
         bench = bench_for(at, r.bench, true);
         if (!bench) { toast(peer_id, r.name + " needs a working " + L::kBenchNames[int(r.bench)] + " (with power or fuel) within 4 m."); return; }
     }
+    if (!can_make(r.output)) { toast(peer_id, r.name + " can't be made in this build (nothing was taken)."); log(1, "APOC_CRAFT ok=0 recipe=%s reason=no_definition", r.id.c_str()); return; }
     uint8_t* inventory = peer_inventory(peer);
     std::vector<Carried> carry = carried(inventory);
     std::vector<L::Take> take; std::vector<L::Stack> missing;
@@ -1060,7 +1072,7 @@ void scrap(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) 
     std::vector<Carried> carry = carried(inventory);
     const Carried* c = nullptr;
     for (const auto& x : carry) if (x.id == q.a) c = &x;
-    if (!c) return;
+    if (!c || c->cls == "ammo_box" || L::material(c->def_id)) return;
     auto it = T.recipe_of.find(c->def_id);
     if (it == T.recipe_of.end()) return;
     const L::Recipe& r = T.recipes[size_t(it->second)];
@@ -1527,6 +1539,8 @@ L::Screen g_remote;
 double g_remote_at = 0;
 uint64_t g_host_steam = 0;
 float g_yaw = 0;
+bool g_have_pos = false;
+double g_pos_x = 0, g_pos_z = 0;
 std::string g_last_status;
 double g_status_until = 0;
 
@@ -1660,6 +1674,58 @@ void draw_screen(const AnyFrameV1* f, const L::Screen& s) {
     gpu->emit(&c);
 }
 
+// ------------------------------------------------------------------ quarry pins on AnyMap (every PC, render thread)
+// The ore field comes from the world seed, so every player works out the same quarries locally: the seed from the
+// local client scene (as AnyMap's map_actors.h reads it), pins for quarries within 2 km, redone as you travel.
+namespace pins {
+constexpr ptrdiff_t client_scene = 0xfb0, scene_world_seed = 0x10 + 8;
+constexpr double kRadius = 2000, kRedo = 400;
+std::atomic<uint8_t**> client_ref{};
+const AnyMapPinsV1* api;
+double looked = 0, centre_x = 1e18, centre_z = 1e18;
+int32_t seed = 0;
+std::vector<std::string> shown;
+void clear() {
+    if (api) for (const auto& id : shown) api->remove(kModId, id.c_str());
+    shown.clear(); centre_x = centre_z = 1e18;
+}
+int32_t local_seed() {
+    uint8_t** ref = client_ref.load();
+    uint8_t* client = ref && anymaker::readable(ref, 16) ? ref[1] : nullptr;
+    uint8_t* scene = client && anymaker::readable(client + client_scene, scene_world_seed + 4) ? client + client_scene : nullptr;
+    return scene ? rd<int32_t>(scene, scene_world_seed) : 0;
+}
+void update(bool live, bool have_pos, double x, double z) {
+    double now = seconds_now();
+    if (!api && services_api && now - looked > 3) {
+        looked = now;
+        auto p = static_cast<const AnyMapPinsV1*>(services_api->query("anymap.pins", 1));
+        if (p && p->struct_size == sizeof(*p) && p->version == 1 && p->set && p->remove) { api = p; log(0, "APOC_MAP pins=1"); }
+    }
+    if (!api) return;
+    if (!live) { if (!shown.empty()) { clear(); seed = 0; } return; }
+    if (!have_pos) return;
+    int32_t s = local_seed();
+    if (!s) return;
+    if (s == seed && std::hypot(x - centre_x, z - centre_z) < kRedo) return;
+    clear();
+    seed = s; centre_x = x; centre_z = z;
+    for (const auto& d : L::quarries_near(seed, x, z, kRadius)) {
+        AnyMapPinV1 pin;
+        pin.x = d.cx; pin.z = d.cz; pin.color = 0xffd2553c;
+        std::snprintf(pin.owner, sizeof pin.owner, "%s", kModId);
+        std::snprintf(pin.id, sizeof pin.id, "q%lld_%lld", (long long)d.cell_x, (long long)d.cell_z);
+        char ore[16];
+        std::snprintf(ore, sizeof ore, "%s", L::kOreNames[int(d.ore)]);
+        ore[0] = char(std::toupper((unsigned char)ore[0]));
+        std::snprintf(pin.label, sizeof pin.label, "%s quarry (guarded)", ore);
+        if (api->set(&pin)) shown.push_back(pin.id);
+    }
+    static int logs = 4;
+    if (logs-- > 0) log(0, "APOC_MAP seed=%d quarry_pins=%d around=(%.0f, %.0f)", seed, int(shown.size()), x, z);
+}
+}  // namespace pins
+
 void draw(const AnyFrameV1* f, void*) {
     if (!f || !gpu) return;
     if (session) { AnySessionStateV1 st; if (session->copy(&st)) g_mode = st.mode; }
@@ -1668,6 +1734,10 @@ void draw(const AnyFrameV1* f, void*) {
     bool host_here = hosting();
     if (!host_here && g_ready && gameplay() && survival_mode()) net_joiner_tick();
     bool live = g_ready && f->focused && gameplay() && survival_mode() && (host_here || remote_fresh());
+    {
+        static double map_at = 0;
+        if (seconds_now() - map_at > 1) { map_at = seconds_now(); pins::update(g_ready && gameplay() && survival_mode(), g_have_pos, g_pos_x, g_pos_z); }
+    }
     if (!live) { if (g_open) close_screen(); return; }
     {   // the local player's facing, for where made things drop
         static AnySessionPlayersV1 players;
@@ -1678,7 +1748,10 @@ void draw(const AnyFrameV1* f, void*) {
             uint32_t flags = 0;
             if (host.copy_players(&players, &flags))
                 for (uint32_t i = 0; i < players.count && i < ANYAPI_PLAYERS_CAPACITY; ++i)
-                    if ((players.players[i].valid_fields & PLAYER_LOCAL) && (players.players[i].valid_fields & PLAYER_FACING)) g_yaw = players.players[i].yaw_radians;
+                    if (players.players[i].valid_fields & PLAYER_LOCAL) {
+                        if (players.players[i].valid_fields & PLAYER_FACING) g_yaw = players.players[i].yaw_radians;
+                        if (players.players[i].valid_fields & PLAYER_POSITION) { g_have_pos = true; g_pos_x = players.players[i].position[0]; g_pos_z = players.players[i].position[2]; }
+                    }
         }
     }
     L::Screen s = screen_now();
@@ -1696,6 +1769,7 @@ void draw(const AnyFrameV1* f, void*) {
         text(x, y, w, 32, L"Press " + key_name() + L": " + wide(s.title), 15, 0xfff5f7fa, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER);
     }
 }
+
 
 uint32_t on_input(const AnyInputV1* e, void*) {
     if (!e) return 0;
@@ -1838,6 +1912,7 @@ void install() {
             bool ok = c && h_loot.install(c, (void*)&hk_loot);
             log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
         }
+        pins::client_ref = static_cast<uint8_t**>(global(bind::g_client));
         g_rate_globals[0] = static_cast<double*>(global(bind::g_infection_max_seconds));
         g_rate_globals[1] = static_cast<double*>(global(bind::g_temp_cold_max_seconds));
         g_rate_globals[2] = static_cast<double*>(global(bind::g_temp_hot_max_seconds));
@@ -1872,6 +1947,7 @@ extern "C" __declspec(dllexport) void AnyAPI_ModReady() {
     if (world_time && (world_time->struct_size != sizeof(*world_time) || world_time->version != 1 || !world_time->copy)) world_time = nullptr;
     session = static_cast<const AnySessionV1*>(services->query("anyapi.session", 1));
     if (session && (session->struct_size != sizeof(*session) || session->version != 1 || !session->copy)) session = nullptr;
+    services_api = services;
     controls = static_cast<const ModControlsV1*>(services->query("anyhelpers.controls", 1));
     if (controls && controls->struct_size == sizeof(*controls) && controls->version == 1 && controls->register_action && controls->key) {
         ModControlActionV1 d; d.mod_id = kModId; d.mod_name = "AnyApocalypse"; d.action_id = "workshop"; d.label = "Open the Workshop"; d.default_key = 'K';

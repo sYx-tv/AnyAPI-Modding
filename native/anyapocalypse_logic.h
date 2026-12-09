@@ -20,7 +20,7 @@
 
 namespace anyapocalypse::logic {
 
-inline constexpr const char* kVersion = "0.1.1";
+inline constexpr const char* kVersion = "0.1.2";
 
 // ------------------------------------------------------------------ random numbers (deterministic, seeded)
 inline uint64_t mix(uint64_t x) {
@@ -614,6 +614,22 @@ inline Deposit deposit_at(int32_t seed, double x, double z) {
     d.richness = std::max(0.0, 1.0 - dist / radius) * (d.quarry ? 3.0 : 1.0);
     if (d.richness <= 0) d.ore = Ore::None;
     return d;
+}
+// Every quarry whose centre lies within `radius` metres of (x, z): the map pins (Nate 2026-12-09: show the quarries
+// on the AnyMap map). A cell's deposit is the same wherever in the cell it is asked, so ask at its centre.
+inline std::vector<Deposit> quarries_near(int32_t seed, double x, double z, double radius) {
+    std::vector<Deposit> out;
+    int64_t x0 = int64_t(std::floor((x - radius) / kOreCell)), x1 = int64_t(std::floor((x + radius) / kOreCell));
+    int64_t z0 = int64_t(std::floor((z - radius) / kOreCell)), z1 = int64_t(std::floor((z + radius) / kOreCell));
+    for (int64_t cx = x0; cx <= x1; ++cx)
+        for (int64_t cz = z0; cz <= z1; ++cz) {
+            Deposit probe = deposit_at(seed, (double(cx) + 0.5) * kOreCell, (double(cz) + 0.5) * kOreCell);
+            if (!probe.quarry) continue;
+            Deposit d = deposit_at(seed, probe.cx, probe.cz);   // at its centre: full richness, ore set
+            if (d.ore == Ore::None || std::hypot(d.cx - x, d.cz - z) > radius) continue;
+            out.push_back(d);
+        }
+    return out;
 }
 inline const char* ore_item(Ore o) {
     switch (o) {

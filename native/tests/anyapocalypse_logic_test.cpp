@@ -155,6 +155,11 @@ int main() {
         CHECK(deposits > n / 12 && deposits < n / 4);   // about one cell in seven
         CHECK(quarries > 0 && quarries < deposits);
         CHECK(deposit_at(1, 500, 500).ore == deposit_at(1, 500, 500).ore);   // deterministic
+        // quarry pins: about 1 cell in 42 within 2 km, each a real quarry with ore at its centre
+        auto q = quarries_near(31368, 85600, 49880, 2000);
+        CHECK(q.size() > 5 && q.size() < 120);
+        for (const auto& d : q) { CHECK(d.quarry); CHECK(d.ore != Ore::None); CHECK(d.richness > 2.9); CHECK(std::hypot(d.cx - 85600, d.cz - 49880) <= 2000); }
+        std::printf("quarries within 2 km of the seed-31368 start: %d\n", int(q.size()));
         Deposit iron; iron.ore = Ore::Iron; iron.richness = 1;
         int ore = 0;
         for (int s = 0; s < 1000; ++s) for (auto& st : mine_swing(Tool::Pickaxe, iron, s)) if (st.id == "apoc_iron_ore") ore += st.count;

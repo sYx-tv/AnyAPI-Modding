@@ -13,8 +13,9 @@ echo "== balance"
 python3 "$here/tools/anyapocalypse_check.py"
 echo "== cross-compile"
 cxx="x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -Wno-unused -I $root/sdk/include -I $root/sdk/experimental/include -I $here"
-for p in part_anycareer part_anyapocalypse anyapocalypse_bundle; do $cxx -c "$here/bundles/$p.cpp" -o "$out/$p.o" & done
-wait
+pids=()
+for p in part_anycareer part_anyapocalypse anyapocalypse_bundle; do rm -f "$out/$p.o"; $cxx -c "$here/bundles/$p.cpp" -o "$out/$p.o" & pids+=($!); done
+for pid in "${pids[@]}"; do wait "$pid" || { echo "compile failed"; exit 1; }; done
 x86_64-w64-mingw32-g++ -shared -static -static-libgcc -static-libstdc++ "$out"/part_anycareer.o "$out"/part_anyapocalypse.o "$out"/anyapocalypse_bundle.o -o "$out/AnyApocalypse.dll"
 x86_64-w64-mingw32-strip "$out/AnyApocalypse.dll"
 exports="$(x86_64-w64-mingw32-objdump -p "$out/AnyApocalypse.dll")"
