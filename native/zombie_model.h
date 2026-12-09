@@ -142,7 +142,7 @@ inline std::vector<uint8_t> write_anim(const std::string& name, const std::vecto
 }
 
 // ------------------------------------------------------------------ out to Blender
-inline double srgb_to_linear(uint8_t c) { double s = c / 255.0; return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4); }
+using partmodel::srgb_to_linear;
 
 // A .glb with one material per colour (named C_rrggbb, so recolouring is picking a new Base Color) and an empty
 // REF_bone_<name> at each bone's rest position (skipped on the way back in).

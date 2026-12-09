@@ -12,6 +12,9 @@ the catalog.
 - Test parts are compass-sensor-class blocks (AnyLaser's route), with data ports where the
   model's `PORT` empties are. Part ids are `anymodellab_<file name>`. Everyone in a co-op
   game needs the same files.
+- Existing parts: every part mesh (stock and mod-made) is exported to `AnyModelLab\export\` as
+  `.glb`. An edited copy saved into `AnyModelLab\replace\` with the same name replaces that
+  mesh at the next world load. See [editing an existing part](../development/part-models.md#editing-an-existing-part).
 - Zombies: the stock looks are exported to `AnyModelLab\zombies\stock\` on start. An edited
   copy saved as `AnyModelLab\zombies\zombie_c_<anything>.glb` becomes a new zombie kind,
   with its stats in the `.txt` beside it. See [zombie looks](../development/part-models.md#zombie-looks).

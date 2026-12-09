@@ -15,6 +15,9 @@
 // Part ids are anymodellab_<file name>: renaming a file loses the placed parts in saves. Every player needs the
 // same model files. Test tool, not for the catalog.
 //
+// Existing part meshes: every part mesh is exported to AnyModelLab/export/<mesh>.glb, and an edited copy in
+// AnyModelLab/replace/<mesh>.glb replaces it at the next world load (see export_part_meshes / apply_replacements).
+//
 // Zombies (zombie_model.h): on start every stock zombie look is exported from the player's own install to
 // AnyModelLab/zombies/stock/<look>.glb. An edited copy saved as AnyModelLab/zombies/<look>_<anything>.glb (for example
 // zombie_c_helmet.glb) becomes a new zombie kind: the edited body with the stock look's skeleton and poses, weights
@@ -202,6 +205,84 @@ bool build(bool force) {
     return true;
 }
 
+
+// ================================================================== existing part meshes: export and replace
+// Every part mesh in rom/meshes/components (stock ones and the ones our mods write at start-up) is exported to
+// AnyModelLab/export/<mesh>.glb when it is missing there or the mesh is newer. An edited copy saved as
+// AnyModelLab/replace/<mesh>.glb replaces that mesh at the next world load (the original is kept once in
+// replace/backup and put back when the .glb is removed). Mods that rewrite their mesh at start-up get the
+// replacement again at each world load.
+bool newer(const std::wstring& a, const std::wstring& b) {   // a newer than b, or b missing
+    WIN32_FILE_ATTRIBUTE_DATA fa{}, fb{};
+    if (!GetFileAttributesExW(b.c_str(), GetFileExInfoStandard, &fb)) return true;
+    if (!GetFileAttributesExW(a.c_str(), GetFileExInfoStandard, &fa)) return false;
+    return CompareFileTime(&fa.ftLastWriteTime, &fb.ftLastWriteTime) > 0;
+}
+std::vector<std::wstring> list_files(const std::wstring& dir, const wchar_t* ext) {
+    std::vector<std::wstring> out;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((dir + L"\\*" + ext).c_str(), &fd);
+    if (f == INVALID_HANDLE_VALUE) return out;
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) out.push_back(fd.cFileName); } while (FindNextFileW(f, &fd) && out.size() < 4096);
+    FindClose(f);
+    return out;
+}
+std::wstring stem_of(const std::wstring& file) { return file.substr(0, file.find_last_of(L'.')); }
+
+void export_part_meshes() {
+    std::wstring components = g_game_dir + L"\\rom\\meshes\\components", out = g_lab_dir + L"\\export";
+    CreateDirectoryW(out.c_str(), nullptr);
+    int wrote = 0, failed = 0;
+    for (const auto& file : list_files(components, L".mesh")) {
+        std::wstring src = components + L"\\" + file, dst = out + L"\\" + stem_of(file) + L".glb";
+        if (!newer(src, dst)) continue;
+        auto m = partmodel::parse_static_mesh(read_file(src));
+        if (!m.error.empty()) { ++failed; continue; }
+        auto glb = partmodel::export_static_glb(utf8(stem_of(file)), m.vertices, m.indices);
+        if (write_file(dst, glb.data(), glb.size())) ++wrote;
+    }
+    if (wrote || failed) log(0, "exported %d part meshes to %s (%d skipped)", wrote, utf8(out).c_str(), failed);
+}
+
+void apply_replacements() {
+    std::wstring components = g_game_dir + L"\\rom\\meshes\\components", dir = g_lab_dir + L"\\replace", backups = dir + L"\\backup";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CreateDirectoryW(backups.c_str(), nullptr);
+    std::map<std::wstring, bool> wanted;
+    for (const auto& file : list_files(dir, L".glb")) {
+        std::wstring stem = stem_of(file), target = components + L"\\" + stem + L".mesh", backup = backups + L"\\" + stem + L".mesh";
+        std::string name = utf8(stem), rep = utf8(file) + "\n";
+        wanted[stem] = true;
+        std::string original = read_file(target);
+        if (original.empty()) rep += "FAILED: there is no part mesh called " + name + ".mesh (use the name of a file in AnyModelLab\\export)\n";
+        else {
+            auto m = partmodel::from_glb(read_file(dir + L"\\" + file));
+            if (!m.ok()) rep += "FAILED: " + (m.error.empty() ? std::string("no triangles") : m.error) + "\n";
+            else {
+                auto bytes = partmodel::write_static_mesh(name, m.vertices, m.indices);
+                if (GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES && std::string(bytes.begin(), bytes.end()) != original)
+                    write_file(backup, original.data(), original.size());
+                if (std::string(bytes.begin(), bytes.end()) == original) rep += "OK: already in place\n";
+                else if (write_file(target, bytes.data(), bytes.size())) rep += "OK: replaced " + name + ".mesh (" + std::to_string(m.triangles()) + " triangles)\n";
+                else rep += "FAILED: could not write rom\\meshes\\components\\" + name + ".mesh\n";
+                for (const auto& w : m.warnings) rep += "warning: " + w + "\n";
+                log(0, "replace %s", rep.c_str());
+            }
+        }
+        write_file(dir + L"\\" + stem + L".report.txt", rep.data(), rep.size());
+    }
+    // A removed replacement: put the original back.
+    for (const auto& file : list_files(backups, L".mesh")) {
+        std::wstring stem = stem_of(file);
+        if (wanted[stem]) continue;
+        std::string original = read_file(backups + L"\\" + file);
+        if (!original.empty() && write_file(components + L"\\" + file, original.data(), original.size())) {
+            DeleteFileW((backups + L"\\" + file).c_str());
+            log(0, "restored the original %s", utf8(file).c_str());
+        }
+    }
+}
+
 // ================================================================== part definitions (AnyLaser's route)
 using string_ctor_t = void (*)(anymaker::gc_string_view*, const char*);
 using get_definition_t = void (*)(const void** ret, const void* container, const anymaker::gc_string_view* id);
@@ -253,6 +334,8 @@ void hk_add_definitions(void* container, const void* file) {
     reinterpret_cast<add_definitions_t>(h_add_definitions.original)(container, file);
     if (!g_ready.load() || g_adding == std::this_thread::get_id() || !container) return;
     std::lock_guard lock(g_build_mutex);
+    export_part_meshes();       // after the other mods have written theirs at start-up
+    apply_replacements();
     if (already_added(container, g_first_id)) return;
     if (!build(false)) return;
     std::string forward = g_json_path;

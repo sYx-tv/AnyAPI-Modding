@@ -573,4 +573,139 @@ inline std::vector<uint8_t> encode_mesh(const std::vector<uint8_t>& stock, const
     return out;
 }
 
+// ------------------------------------------------------------------ existing meshes out to Blender and back
+// Any static .mesh (stock parts, and the meshes our mods write at start-up) as a .glb: one material per colour,
+// named PAINT1..PAINT10 for paint-slot colours and C_rrggbb for the rest, so the file comes back through from_glb
+// with the same colours and paint slots. Every node with the 36-byte static layout is read; others are skipped.
+inline constexpr uint32_t kStaticFormat[16] = {3, 1, 5, 2, 2, 3, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0};
+
+struct StaticMesh { std::vector<Vertex> vertices; std::vector<uint32_t> indices; size_t skipped_nodes = 0; std::string error; };
+
+inline StaticMesh parse_static_mesh(std::string_view b) {
+    StaticMesh m;
+    size_t at = 0; bool bad = false;
+    auto u32 = [&]() { uint32_t v = 0; if (at + 4 > b.size()) { bad = true; return v; } std::memcpy(&v, b.data() + at, 4); at += 4; return v; };
+    auto skip = [&](size_t n) { if (at + n > b.size()) bad = true; else at += n; };
+    if (b.size() < 12 || b.substr(0, 4) != "mesh") { m.error = "not a mesh file"; return m; }
+    at = 4;
+    if (u32() != 5) { m.error = "unknown mesh version"; return m; }
+    uint32_t nodes = u32();
+    if (nodes == 0 || nodes > 64) { m.error = "bad node count"; return m; }
+    for (uint32_t n = 0; n < nodes && !bad; ++n) {
+        skip(u32());                                         // name
+        uint32_t fmt[16]; for (auto& f : fmt) f = u32();
+        u32();                                               // material
+        for (int t = 0; t < 5 && !bad; ++t) skip(u32());     // textures
+        skip(48);                                            // bounds
+        uint32_t stride = 0;
+        static const uint32_t sizes[7] = {0, 4, 8, 12, 16, 4, 4};
+        for (int k = 0; k < 8; ++k) stride += fmt[k * 2] < 7 ? sizes[fmt[k * 2]] : 0;
+        uint32_t vb = u32(); size_t vstart = at; skip(vb);
+        uint32_t ib = u32(); size_t istart = at; skip(ib);
+        if (bad || !stride || vb % stride || ib % 12) { bad = true; break; }
+        if (std::memcmp(fmt, kStaticFormat, sizeof fmt) != 0) { ++m.skipped_nodes; continue; }
+        uint32_t base = uint32_t(m.vertices.size()), count = vb / 36;
+        m.vertices.resize(base + count);
+        std::memcpy(m.vertices.data() + base, b.data() + vstart, vb);
+        for (uint32_t i = 0; i < ib / 4; ++i) {
+            uint32_t x; std::memcpy(&x, b.data() + istart + size_t(i) * 4, 4);
+            if (x >= count) { m.error = "index out of range"; return m; }
+            m.indices.push_back(base + x);
+        }
+    }
+    if (bad) m.error = "the mesh file is cut short or not as expected";
+    else if (m.indices.empty()) m.error = m.skipped_nodes ? "only skinned or unusual nodes (not a part mesh)" : "no triangles";
+    return m;
+}
+
+// A one-node static .mesh with the standard part layout and no skeleton (the layout every generated part uses).
+inline std::vector<uint8_t> write_static_mesh(const std::string& name, const std::vector<Vertex>& v, const std::vector<uint32_t>& idx) {
+    std::vector<uint8_t> o;
+    auto put = [&](const void* p, size_t n) { auto* q = static_cast<const uint8_t*>(p); o.insert(o.end(), q, q + n); };
+    auto u32 = [&](uint32_t x) { put(&x, 4); };
+    put("mesh", 4); u32(5); u32(1);
+    u32(uint32_t(name.size())); put(name.data(), name.size());
+    for (uint32_t f : kStaticFormat) u32(f);
+    u32(0);
+    for (int i = 0; i < 5; ++i) u32(0);
+    double bounds[6] = {1e9, 1e9, 1e9, -1e9, -1e9, -1e9};
+    for (auto& x : v) for (int j = 0; j < 3; ++j) { bounds[j] = std::min(bounds[j], double(x.pos[j])); bounds[3 + j] = std::max(bounds[3 + j], double(x.pos[j])); }
+    put(bounds, sizeof bounds);
+    u32(uint32_t(v.size() * 36)); put(v.data(), v.size() * 36);
+    u32(uint32_t(idx.size() * 4)); put(idx.data(), idx.size() * 4);
+    u32(0); u32(0);                                          // no bones, no poses
+    return o;
+}
+
+inline double srgb_to_linear(uint8_t c) { double s = c / 255.0; return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4); }
+inline int marker_slot(const uint8_t c[3]) {
+    for (int k = 0; k < 10; ++k) {
+        int dr = c[0] - kPaintMarkers[k][0], dg = c[1] - kPaintMarkers[k][1], db = c[2] - kPaintMarkers[k][2];
+        if (dr * dr + dg * dg + db * db <= 4) return k + 1;
+    }
+    return 0;
+}
+
+inline std::vector<uint8_t> export_static_glb(const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+    std::map<std::string, std::vector<size_t>> groups;                 // material name -> triangle starts
+    std::map<std::string, uint32_t> group_rgb;
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+        const uint8_t* c = vertices[indices[t]].rgba;
+        int slot = marker_slot(c);
+        char n[16];
+        if (slot) std::snprintf(n, sizeof n, "PAINT%d", slot); else std::snprintf(n, sizeof n, "C_%02x%02x%02x", c[0], c[1], c[2]);
+        groups[n].push_back(t);
+        group_rgb[n] = uint32_t(c[0]) << 16 | uint32_t(c[1]) << 8 | c[2];
+    }
+    std::vector<uint8_t> bin;
+    auto put = [&](std::vector<uint8_t>& o, const void* p, size_t n) { auto* q = static_cast<const uint8_t*>(p); o.insert(o.end(), q, q + n); };
+    std::string mats, prims, accs, views;
+    int nmat = 0, nacc = 0, nview = 0;
+    char buf[512];
+    for (auto& [mname, tris] : groups) {
+        uint32_t rgb = group_rgb[mname];
+        int slot = paint_slot(mname);
+        uint8_t r = slot ? kPaintMarkers[slot - 1][0] : uint8_t(rgb >> 16), g = slot ? kPaintMarkers[slot - 1][1] : uint8_t(rgb >> 8), bl = slot ? kPaintMarkers[slot - 1][2] : uint8_t(rgb);
+        std::snprintf(buf, sizeof buf, "%s{\"name\":\"%s\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[%.6f,%.6f,%.6f,1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}",
+                      nmat ? "," : "", mname.c_str(), srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(bl));
+        mats += buf;
+        std::map<uint32_t, uint32_t> remap;
+        std::vector<float> pos, nor; std::vector<uint32_t> ind;
+        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+        for (size_t t : tris) {
+            const uint32_t order[3] = {indices[t], indices[t + 2], indices[t + 1]};   // back to counter-clockwise
+            for (uint32_t vi : order) {
+                auto it = remap.find(vi);
+                if (it == remap.end()) {
+                    it = remap.emplace(vi, uint32_t(pos.size() / 3)).first;
+                    for (int j = 0; j < 3; ++j) { pos.push_back(vertices[vi].pos[j]); nor.push_back(vertices[vi].normal[j]); lo[j] = std::min(lo[j], vertices[vi].pos[j]); hi[j] = std::max(hi[j], vertices[vi].pos[j]); }
+                }
+                ind.push_back(it->second);
+            }
+        }
+        auto view = [&](size_t off, size_t len) { if (!views.empty()) views += ","; views += "{\"buffer\":0,\"byteOffset\":" + std::to_string(off) + ",\"byteLength\":" + std::to_string(len) + "}"; };
+        size_t at = bin.size(); put(bin, pos.data(), pos.size() * 4); view(at, pos.size() * 4);
+        at = bin.size(); put(bin, nor.data(), nor.size() * 4); view(at, nor.size() * 4);
+        at = bin.size(); put(bin, ind.data(), ind.size() * 4); view(at, ind.size() * 4);
+        std::snprintf(buf, sizeof buf, "%s{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC3\",\"min\":[%g,%g,%g],\"max\":[%g,%g,%g]},"
+                      "{\"bufferView\":%d,\"componentType\":5126,\"count\":%zu,\"type\":\"VEC3\"},{\"bufferView\":%d,\"componentType\":5125,\"count\":%zu,\"type\":\"SCALAR\"}",
+                      nacc ? "," : "", nview, pos.size() / 3, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], nview + 1, nor.size() / 3, nview + 2, ind.size());
+        accs += buf;
+        std::snprintf(buf, sizeof buf, "%s{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d},\"indices\":%d,\"material\":%d}", nmat ? "," : "", nacc, nacc + 1, nacc + 2, nmat);
+        prims += buf;
+        nacc += 3; nview += 3; ++nmat;
+    }
+    while (bin.size() % 4) bin.push_back(0);
+    std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"AnyAPI part_model.h\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"" + name +
+                       "\",\"mesh\":0}],\"meshes\":[{\"name\":\"" + name + "\",\"primitives\":[" + prims + "]}],\"materials\":[" + mats + "],\"accessors\":[" + accs +
+                       "],\"bufferViews\":[" + views + "],\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}]}";
+    while (json.size() % 4) json += ' ';
+    std::vector<uint8_t> out;
+    auto u32 = [&](uint32_t x) { put(out, &x, 4); };
+    put(out, "glTF", 4); u32(2); u32(uint32_t(28 + json.size() + bin.size()));
+    u32(uint32_t(json.size())); u32(0x4E4F534Au); put(out, json.data(), json.size());
+    u32(uint32_t(bin.size())); u32(0x004E4942u); put(out, bin.data(), bin.size());
+    return out;
+}
+
 }  // namespace partmodel

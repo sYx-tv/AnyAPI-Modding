@@ -2,10 +2,13 @@
 // right faces, paint slots and colours come out right, and the definition is valid JSON.
 //   part_model_test <native/models/anymodellab/sample_firebox.glb> <native/tests/data/part_models/sample_firebox.obj>
 #include "anymodellab_logic.h"
+#include "anylaser_mesh.h"
 #include <cassert>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <array>
+#include <map>
 
 static std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); }
 
@@ -87,6 +90,32 @@ int main(int argc, char** argv) {
     assert(d.get("id").text == "anymodellab_sample_firebox" && d.get("class").text == "compass_sensor");
     assert(d.get("surfaces").array.size() == 2 && d.get("zones").array.size() == 1);
     assert(partmodel::from_glb("glTF").error.size() && !partmodel::from_glb("nope").ok());
+    // Existing meshes: a generated mod mesh (AnyLaser's laser) and the sample go out to .glb and back unchanged.
+    {
+        anylaser::MeshBuilder lb; anylaser::build_part(lb, 0, true);
+        std::vector<partmodel::Vertex> lv(lb.verts.size());
+        std::memcpy(lv.data(), lb.verts.data(), lb.verts.size() * 36);
+        for (auto* src : {&lv, &g.vertices}) {
+            const auto& idx = src == &lv ? lb.idx : g.indices;
+            auto file = partmodel::write_static_mesh("x", *src, idx);
+            auto parsed = partmodel::parse_static_mesh(std::string_view(reinterpret_cast<const char*>(file.data()), file.size()));
+            assert(parsed.error.empty() && parsed.indices.size() == idx.size());
+            auto glb2 = partmodel::export_static_glb("x", parsed.vertices, parsed.indices);
+            auto back = partmodel::from_glb(std::string_view(reinterpret_cast<const char*>(glb2.data()), glb2.size()));
+            assert(back.ok() && back.indices.size() == idx.size());
+            // Same colours (paint slots included) and the same winding.
+            std::map<std::array<uint8_t, 3>, int> ca, cb;
+            for (uint32_t i : idx) ca[{(*src)[i].rgba[0], (*src)[i].rgba[1], (*src)[i].rgba[2]}]++;
+            for (uint32_t i : back.indices) cb[{back.vertices[i].rgba[0], back.vertices[i].rgba[1], back.vertices[i].rgba[2]}]++;
+            assert(ca == cb);
+            double sa = 0, sb = 0;   // signed volume: the winding survives
+            auto vol = [](const partmodel::Vertex& p, const partmodel::Vertex& q, const partmodel::Vertex& r) {
+                return double(p.pos[0]) * (q.pos[1] * r.pos[2] - q.pos[2] * r.pos[1]) - double(p.pos[1]) * (q.pos[0] * r.pos[2] - q.pos[2] * r.pos[0]) + double(p.pos[2]) * (q.pos[0] * r.pos[1] - q.pos[1] * r.pos[0]); };
+            for (size_t t = 0; t < idx.size(); t += 3) sa += vol((*src)[idx[t]], (*src)[idx[t + 1]], (*src)[idx[t + 2]]);
+            for (size_t t = 0; t < back.indices.size(); t += 3) sb += vol(back.vertices[back.indices[t]], back.vertices[back.indices[t + 1]], back.vertices[back.indices[t + 2]]);
+            assert(std::fabs(sa - sb) < 1e-9 && sa != 0);
+        }
+    }
     std::puts(partmodel::report(g, "sample_firebox.glb").c_str());
     std::puts("part_model_test: ok");
     return 0;

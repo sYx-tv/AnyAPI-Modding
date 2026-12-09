@@ -123,6 +123,32 @@ Common problems:
 | cells larger than expected | Something pokes out more than 4 mm. Check the size line |
 | "PORT_x is not on the outside" | Move the empty onto the part's outer face |
 
+## Editing an existing part
+
+AnyModelLab also works the other way: it takes any part already in the game into Blender
+and back, both stock parts and the ones our mods generate (laser, turbos and so on).
+
+![The AnyLaser mesh, and the same mesh after a Blender edit](part-models/part-roundtrip-proof.png)
+
+1. Start the game and load a world once. Every part mesh is now in
+   `AnyAPI and Modding\AnyModelLab\export\` as `<mesh name>.glb`, for example
+   `anylaser_laser_a.glb`. Paint areas come out as `PAINT1`, `PAINT2` materials, and other
+   colours as `C_rrggbb` materials.
+2. Open it in Blender (File > Import > glTF 2.0) and edit it with the rules above.
+3. Export it as `.glb` into `AnyAPI and Modding\AnyModelLab\replace\` with the **same name**.
+4. Load a world. That part now uses your mesh, and `replace\<name>.report.txt` says what
+   happened. The original is kept in `replace\backup\`. Delete your `.glb` from `replace`
+   to put the original back at the next world load.
+
+A replacement changes how the part looks, not its size in cells or its connection faces.
+Keep the edit inside the original's cells. Everyone in a co-op game needs the same
+replacement files.
+
+Status: the export/import round trip is tested (`part_model_test`: colours, paint slots and
+winding survive), including a real Blender 5.0 edit of the AnyLaser mesh. Replacing a mesh in
+game is **likely**: it writes the file before the world loads its meshes, the same timing our
+part mods use. It has not been tested in game yet.
+
 ## Zombie looks
 
 The same flow works for zombies, starting from a stock look instead of a blank file.
