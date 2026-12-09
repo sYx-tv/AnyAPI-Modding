@@ -255,6 +255,9 @@ function(anyapi_version_resource target product)
   elseif(target STREQUAL "AnyCareer")
     set(ANYAPI_VERSION_COMMA "0,0,10,0")
     set(ANYAPI_VERSION_TEXT "0.0.10")
+  elseif(target STREQUAL "AnyApocalypse")
+    set(ANYAPI_VERSION_COMMA "0,1,11,0")
+    set(ANYAPI_VERSION_TEXT "0.1.11")
   elseif(target STREQUAL "AnyPerformance")
     set(ANYAPI_VERSION_COMMA "0,1,4,0")
     set(ANYAPI_VERSION_TEXT "0.1.4")
@@ -662,6 +665,16 @@ anyapi_version_resource(AnyCareer AnyCareer)
 add_executable(anycareer_logic_test tests/anycareer_logic_test.cpp)
 target_compile_options(anycareer_logic_test PRIVATE /UNDEBUG /EHsc /utf-8)
 add_test(NAME anycareer_logic COMMAND anycareer_logic_test)
+
+# AnyApocalypse: the survival overhaul (crafting, benches, gathering, salvage, wear, farming, zombies, loot). Ships as
+# the AnyApocalypse bundle below, with AnyCareer folded in; this target is the standalone test build.
+add_library(AnyApocalypseStandalone SHARED anyapocalypse_mod.cpp)
+set_target_properties(AnyApocalypseStandalone PROPERTIES OUTPUT_NAME AnyApocalypseStandalone)
+target_include_directories(AnyApocalypseStandalone PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/experimental/include")
+target_compile_options(AnyApocalypseStandalone PRIVATE /W3 /EHsc /utf-8 /bigobj)
+add_executable(anyapocalypse_logic_test tests/anyapocalypse_logic_test.cpp)
+target_compile_options(anyapocalypse_logic_test PRIVATE /UNDEBUG /EHsc /utf-8 /bigobj)
+add_test(NAME anyapocalypse_logic COMMAND anyapocalypse_logic_test)
 # AnyPerformance: hitch logger and precise server timer, through the experimental SDK.
 add_library(AnyPerformance SHARED anyperformance_mod.cpp)
 target_include_directories(AnyPerformance PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/experimental/include")
@@ -712,6 +725,8 @@ target_link_libraries(AnyHelpersBundle PRIVATE gdiplus user32)
 anyapi_bundle(AnyGraphicsBundle AnyGraphics bundles/anygraphics_bundle.cpp bundles/part_anygraphics.cpp bundles/part_thirdperson.cpp)
 anyapi_bundle(AnyMapBundle AnyMap bundles/anymap_bundle.cpp bundles/part_anymap.cpp "${CMAKE_CURRENT_BINARY_DIR}/anymap_roads.rc")
 target_link_libraries(AnyMapBundle PRIVATE gdiplus user32 gdi32)
+# AnyApocalypse (2026-12): the survival overhaul, with AnyCareer folded in.
+anyapi_bundle(AnyApocalypseBundle AnyApocalypse bundles/anyapocalypse_bundle.cpp bundles/part_anycareer.cpp bundles/part_anyapocalypse.cpp)
 
 # Public experimental SDK: compile all generated layouts and opt-in examples.
 add_executable(experimental_sdk_test tests/experimental_sdk_test.cpp)
