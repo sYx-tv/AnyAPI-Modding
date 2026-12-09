@@ -238,6 +238,57 @@ int main() {
         CHECK(load_text("garbage\nwear x 9\n").wear.empty());
     }
 
+    // ---- bench slots, felled trees, look target
+    {
+        WorldState w;
+        TreeState t{77, 8, 3}; t.x = 10.25; t.z = -4.5; t.spot = true;
+        w.trees[77] = t;
+        w.trees[78] = {78, 2, 0};
+        w.stores["v1/c2"].in = {{"apoc_iron_ore", 4}, {"apoc_coal", 1}};
+        w.stores["v1/c2"].out = {{"apoc_steel", 2}};
+        w.stores["v9/c9"];   // empty: not saved
+        WorldState r = load_text(save_text(w));
+        CHECK(r.trees[77].spot && std::abs(r.trees[77].x - 10.25) < 0.01 && std::abs(r.trees[77].z + 4.5) < 0.01 && r.trees[77].felled_day == 3);
+        CHECK(!r.trees[78].spot && r.trees[78].chops == 2);
+        CHECK(r.stores.size() == 1 && r.stores["v1/c2"].in.size() == 2 && r.stores["v1/c2"].in[0].count == 4 && r.stores["v1/c2"].out[0].id == "apoc_steel");
+        CHECK(load_text("tree 5 1 2\n").trees[5].felled_day == 2 && !load_text("tree 5 1 2\n").trees[5].spot);   // old files still load
+        CHECK(load_text("store k - -\n").stores["k"].in.empty());
+        // felled spots: only felled, not grown back, with a position
+        auto sp = felled_spots(r, 4);
+        CHECK(sp.size() == 1 && std::abs(sp[0].x - 10.25) < 0.01);
+        CHECK(felled_spots(r, 3 + kTreeRegrowDays).empty());
+        std::vector<Spot> pos = {{0, 0}, {11, -4}, {10.5, -4.4}, {30, 30}};
+        auto hit = felled_hits(pos, {{10.25, -4.5}, {10.3, -4.5}, {100, 100}});
+        CHECK(hit.size() == 1 && hit[0] == 2);
+        CHECK(felled_hits(pos, {{5, 5}}).empty());
+        CHECK(nearest_spots({{0, 0}, {50, 0}, {1, 1}, {-30, 2}}, 0, 0, 2).size() == 2);
+        // slots
+        std::vector<Stack> sl;
+        CHECK(slots_add(sl, "a", 5) == 5 && slots_add(sl, "a", 3) == 3 && sl.size() == 1 && sl[0].count == 8);
+        CHECK(slots_add(sl, "b", 1) == 1 && slots_add(sl, "c", 1) == 1 && slots_add(sl, "d", 1) == 1 && slots_add(sl, "e", 1) == 0 && sl.size() == size_t(kBenchSlots));
+        CHECK(slots_add(sl, "a", 2) == 2 && sl[0].count == 10);
+        CHECK(slots_take(sl, 0, 4) == 4 && sl[0].count == 6 && slots_take(sl, 0, 99) == 6 && sl.size() == 3 && sl[0].id == "b");
+        CHECK(slots_take(sl, 7, 1) == 0 && slots_add(sl, "", 1) == 0);
+        std::vector<Stack> st = {{"apoc_iron_ore", 3}, {"apoc_coal", 2}};
+        auto h = slot_haves(st);
+        CHECK(h.size() == 2 && slot_of_item_id(h[1].item_id) == 1 && slot_of_item_id(42) == -1);
+        Recipe rr; rr.inputs = {{"apoc_iron_ore", 2}, {"apoc_coal", 1}}; rr.bench = Bench::Forge;
+        std::vector<Take> tk; std::vector<Stack> miss;
+        h.push_back({"apoc_iron_ore", "ammo_box", 5, 900});
+        CHECK(plan_craft(rr, h, tk, miss) && tk.size() == 2);
+        int from_slots = 0; for (auto& x : tk) if (slot_of_item_id(x.item_id) >= 0) ++from_slots;
+        CHECK(from_slots == 2);   // smaller slot stacks go first
+        auto all = [](const Recipe&) { return true; };
+        CHECK(bench_accepts({rr}, Bench::Forge, "apoc_coal", all) && !bench_accepts({rr}, Bench::Forge, "apoc_steel", all) && !bench_accepts({rr}, Bench::Stove, "apoc_coal", all));
+        // look target
+        std::vector<Target> tg = {{0, 1, 3, 0.8}, {0, 1, 1.5, 0.8}, {3, 1, 3, 0.8}, {0, 1, -2, 0.8}};
+        double eye[3] = {0, 1.6, 0}, fwd[3] = {0, 0, 1}, back[3] = {0, 0, -1}, side[3] = {1, 0, 0};
+        CHECK(pick_target(tg, eye, fwd) == 1);
+        CHECK(pick_target(tg, eye, back) == 3);
+        CHECK(pick_target(tg, eye, side) == -1);
+        CHECK(part_radius(*part_def("apoc_bench_forge")) > 0.6 && part_radius(*part_def("apoc_bench_forge")) < 2);
+    }
+
 
     // ---- wire format
     {
@@ -253,6 +304,16 @@ int main() {
         Request q2;
         CHECK(decode_request(encode_request(q), q2) && q2.act == Act::Scrap && q2.a == 77 && q2.b == -1 && q2.open);
         CHECK(!decode_request("APOC1 Q 99 0 0 0 0", q2) && !decode_request("hello", q2));
+        q.panel = true; q.pa = 12; q.pb = -3; q.act = Act::TakeOut;
+        CHECK(decode_request(encode_request(q), q2) && q2.panel && q2.pa == 12 && q2.pb == -3 && q2.act == Act::TakeOut);
+        CHECK(decode_request("APOC1 Q 1 4 5 1 0.5", q2) && q2.act == Act::Craft && q2.a == 4 && !q2.panel);   // an older joiner
+        Screen ps; ps.target = "Forge"; ps.ta = 3; ps.tb = 44; ps.panel = true; ps.has_felled = true; ps.felled = {{1.5, -2.25}, {300, 4}};
+        ps.tabs.push_back({"Forge", {{"Fuel", "8 min", "Add fuel", Act::Fuel, 3, 44, true, "apoc_coal"}}});
+        Screen pr;
+        CHECK(decode_screen(encode_screen(ps), pr) && pr.target == "Forge" && pr.ta == 3 && pr.tb == 44 && pr.panel && pr.has_felled && pr.felled.size() == 2 &&
+              std::abs(pr.felled[0].z + 2.25) < 0.01);
+        Screen plain; plain.title = "x"; plain.tabs.push_back({"A", {}});
+        CHECK(decode_screen(encode_screen(plain), pr) && pr.target.empty() && !pr.panel && !pr.has_felled);
         DayClock c;
         for (double t : {0.5, 0.8, 0.95, 0.02, 0.3, 0.99, 0.01}) c.step(t);
         CHECK(c.days == 2);

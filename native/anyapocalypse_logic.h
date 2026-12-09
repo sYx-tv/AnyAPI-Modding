@@ -177,8 +177,8 @@ struct PartDef {
     int tier; double spawn; int hp_tier;   // hp_tier: base piece armour tier 0 wood .. 3 concrete
 };
 inline constexpr PartDef kParts[] = {
-    {"apoc_bench_sawmill", "Sawmill", "Saws logs into planks and firewood. Stand close and press K.", PartKind::Bench, Bench::Sawmill, Fuel::None, {18, 10, 9}, {150, 110, 70}, 0, 0.03, 0},
-    {"apoc_bench_workbench", "Workbench", "Blocks, seats, frames, base pieces, tools and melee weapons. Press K beside it.", PartKind::Bench, Bench::Workbench, Fuel::None, {18, 11, 9}, {120, 90, 60}, 0, 0.04, 0},
+    {"apoc_bench_sawmill", "Sawmill", "Saws logs into planks and firewood. Look at it and press E.", PartKind::Bench, Bench::Sawmill, Fuel::None, {18, 10, 9}, {150, 110, 70}, 0, 0.03, 0},
+    {"apoc_bench_workbench", "Workbench", "Blocks, seats, frames, base pieces, tools and melee weapons. Look at it and press E.", PartKind::Bench, Bench::Workbench, Fuel::None, {18, 11, 9}, {120, 90, 60}, 0, 0.04, 0},
     {"apoc_bench_forge", "Forge", "Smelts ore, scrap and sand. Burns wood, charcoal or coal you put in.", PartKind::Bench, Bench::Forge, Fuel::None, {12, 12, 12}, {90, 50, 40}, 1, 0.02, 0},
     {"apoc_bench_machine_shop", "Machine Shop", "Engines, gearboxes, turbos and wheels. Needs a running generator nearby.", PartKind::Bench, Bench::MachineShop, Fuel::None, {20, 12, 10}, {70, 90, 110}, 2, 0.015, 0},
     {"apoc_bench_electronics", "Electronics Bench", "Wiring, electronics, sensors and controllers. Needs a running generator nearby.", PartKind::Bench, Bench::Electronics, Fuel::None, {14, 10, 8}, {50, 120, 90}, 2, 0.015, 0},
@@ -189,7 +189,7 @@ inline constexpr PartDef kParts[] = {
     {"apoc_gen_wood", "Wood Generator", "Burns logs, planks or charcoal for power. Smoky and loud.", PartKind::Generator, Bench::Hand, Fuel::Wood, {12, 12, 10}, {110, 70, 50}, 1, 0.02, 0},
     {"apoc_gen_coal", "Coal Generator", "Burns coal or charcoal. Steady power.", PartKind::Generator, Bench::Hand, Fuel::Coal, {14, 12, 12}, {40, 40, 44}, 2, 0.01, 0},
     {"apoc_gen_diesel", "Diesel Generator", "Burns diesel or biofuel. Strongest, quietest.", PartKind::Generator, Bench::Hand, Fuel::Diesel, {14, 10, 10}, {180, 40, 30}, 3, 0.008, 0},
-    {"apoc_planter", "Planter Bed", "Plant a crop (press K beside it), water it, harvest it days later.", PartKind::Planter, Bench::Hand, Fuel::None, {24, 4, 12}, {90, 60, 30}, 0, 0.03, 0},
+    {"apoc_planter", "Planter Bed", "Plant a crop (look at it and press E), water it, harvest it days later.", PartKind::Planter, Bench::Hand, Fuel::None, {24, 4, 12}, {90, 60, 30}, 0, 0.03, 0},
     {"apoc_fridge", "Powered Fridge", "Keeps food from spoiling while a generator runs nearby.", PartKind::Fridge, Bench::Hand, Fuel::None, {10, 20, 10}, {225, 225, 225}, 2, 0.02, 0},
     {"apoc_material_rack", "Material Rack", "A marker for your stockpile; materials count from crates within 4 m when crafting.", PartKind::Rack, Bench::Hand, Fuel::None, {18, 20, 6}, {100, 100, 90}, 0, 0.02, 0},
     {"apoc_base_beacon", "Base Beacon", "Claims a base: crew respawn point, map pin, and the zone zombies hunt when you make noise.", PartKind::Beacon, Bench::Hand, Fuel::None, {6, 18, 6}, {240, 160, 30}, 1, 0.0, 0},
@@ -711,7 +711,8 @@ inline std::vector<Stack> mine_swing(Tool tool, const Deposit& d, uint64_t roll)
 
 // Trees: chops to fell depend on its size (read from where it was hit), axes chop 1, chainsaws 3. A felled tree
 // gives logs (big trees) or straight planks (small ones), plus latex now and then, and grows back after
-// kTreeRegrowDays in-game days. The tree itself stays standing (hiding a stock tree on every PC is unproven).
+// kTreeRegrowDays in-game days. The tree stays standing until its tile loads again: then every PC drops felled
+// trees out of the tile's vegetation list (felled_hits below; the game builds trees from that list, unproven).
 inline constexpr int64_t kTreeRegrowDays = 3;
 struct TreeYield { int chops = 0; std::vector<Stack> felled; };
 inline TreeYield tree_size(uint64_t tree_key) {
@@ -982,7 +983,10 @@ inline std::string part_entry(const PartDef& p, const std::string& mesh_path) {
 // ------------------------------------------------------------------ saved world state
 // One text file per world seed (AnyAPI and Modding/mods/AnyApocalypse/worlds/<seed>.txt), line based so it can be
 // read and fixed by hand: "key value..." lines; unknown lines are kept out (forward compatible).
-struct TreeState { uint64_t key; int chops; int64_t felled_day; };
+struct TreeState { uint64_t key; int chops; int64_t felled_day; double x = 0, z = 0; bool spot = false; };   // spot: x, z is where it fell
+// The input and output slots of one bench (the mod's own slots, backed by the world file, not game items).
+inline constexpr int kBenchSlots = 4;
+struct BenchStore { std::vector<Stack> in, out; };
 struct WorldState {
     int version = 1;
     bool overhaul = true;            // false = vanilla loot (Nate: a toggle so servers can pick)
@@ -993,6 +997,7 @@ struct WorldState {
     std::map<std::string, Plot> plots;          // planter key -> plot
     std::map<std::string, double> fuel;         // generator/forge/stove key -> seconds of fuel left
     std::set<std::string> quarries_guarded;     // quarry cells already spawned
+    std::map<std::string, BenchStore> stores;   // bench key -> its slots
     int64_t day = 0;
 };
 
@@ -1003,7 +1008,11 @@ inline std::string save_text(const WorldState& w) {
     o << "day " << w.day << "\n";
     for (const auto& k : w.knowledge.known) o << "known " << k << "\n";
     for (const auto& [k, n] : w.knowledge.crafted) o << "crafted " << k << " " << n << "\n";
-    for (const auto& [k, t] : w.trees) o << "tree " << k << " " << t.chops << " " << t.felled_day << "\n";
+    for (const auto& [k, t] : w.trees) {
+        o << "tree " << k << " " << t.chops << " " << t.felled_day;
+        if (t.spot) { char b[64]; std::snprintf(b, sizeof b, " %.2f %.2f", t.x, t.z); o << b; }
+        o << "\n";
+    }
     for (const auto& [k, n] : w.salvage_used) o << "salvage " << k << " " << n << "\n";
     for (const auto& [k, x] : w.wear) {
         char b[160];
@@ -1017,6 +1026,10 @@ inline std::string save_text(const WorldState& w) {
     }
     for (const auto& [k, s] : w.fuel) { char b[64]; std::snprintf(b, sizeof b, " %.2f", s); o << "fuel " << k << b << "\n"; }
     for (const auto& q : w.quarries_guarded) o << "quarry " << q << "\n";
+    for (const auto& [k, st] : w.stores) {
+        if (st.in.empty() && st.out.empty()) continue;
+        o << "store " << k << " " << (st.in.empty() ? "-" : stacks_text(st.in)) << " " << (st.out.empty() ? "-" : stacks_text(st.out)) << "\n";
+    }
     return o.str();
 }
 inline WorldState load_text(const std::string& text) {
@@ -1031,12 +1044,27 @@ inline WorldState load_text(const std::string& text) {
         else if (key == "day") l >> w.day;
         else if (key == "known") { std::string k; l >> k; if (!k.empty()) w.knowledge.known.insert(k); }
         else if (key == "crafted") { std::string k; int n = 0; l >> k >> n; if (!k.empty()) w.knowledge.crafted[k] = n; }
-        else if (key == "tree") { TreeState t{}; l >> t.key >> t.chops >> t.felled_day; if (l) w.trees[t.key] = t; }
+        else if (key == "tree") {
+            TreeState t{}; l >> t.key >> t.chops >> t.felled_day;
+            if (!l) continue;
+            double x = 0, z = 0;
+            if (l >> x >> z) { t.x = x; t.z = z; t.spot = true; }
+            w.trees[t.key] = t;
+        }
         else if (key == "salvage") { std::string k; int n = 0; l >> k >> n; if (!k.empty()) w.salvage_used[k] = n; }
         else if (key == "wear") { std::string k; Wear x; int q = 2; l >> k >> q >> x.condition >> x.top >> x.repairs >> x.hours; x.quality = Quality(std::max(0, std::min(4, q))); if (l) w.wear[k] = x; }
         else if (key == "plot") { std::string k, c; Plot p; int dead = 0; l >> k >> c >> p.planted_day >> p.water >> p.grown >> dead; p.crop = c == "-" ? "" : c; p.dead = dead != 0; if (l) w.plots[k] = p; }
         else if (key == "fuel") { std::string k; double s = 0; l >> k >> s; if (!k.empty()) w.fuel[k] = s; }
         else if (key == "quarry") { std::string q; l >> q; if (!q.empty()) w.quarries_guarded.insert(q); }
+        else if (key == "store") {
+            std::string k, in, out; l >> k >> in >> out;
+            if (k.empty() || in.empty() || out.empty()) continue;
+            BenchStore& st = w.stores[k];
+            if (in != "-") st.in = parse_stacks(in);
+            if (out != "-") st.out = parse_stacks(out);
+            if (st.in.size() > size_t(kBenchSlots)) st.in.resize(size_t(kBenchSlots));
+            if (st.out.size() > size_t(kBenchSlots)) st.out.resize(size_t(kBenchSlots));
+        }
     }
     return w;
 }
@@ -1063,18 +1091,129 @@ inline double bench_fuel_seconds(const std::string& id) {
 // Generator noise in metres (pulls zombies to your base).
 inline double generator_noise(Fuel f) { return f == Fuel::Wood ? 50 : f == Fuel::Coal ? 40 : 25; }
 
+// ------------------------------------------------------------------ bench menus: slots, what a player looks at
+// Puts up to `count` of `id` into the slots (fills a stack of the same thing first, then an empty slot). The slots
+// are counts the host keeps, so a slot holds any amount (`stack_max`). Returns how many went in.
+inline int slots_add(std::vector<Stack>& slots, const std::string& id, int count, int max_slots = kBenchSlots, int stack_max = 999) {
+    if (id.empty() || count <= 0) return 0;
+    int added = 0;
+    for (auto& st : slots) {
+        if (st.id != id || st.count >= stack_max) continue;
+        int n = std::min(count - added, stack_max - st.count);
+        st.count += n; added += n;
+        if (added >= count) return added;
+    }
+    while (added < count && int(slots.size()) < max_slots) {
+        int n = std::min(count - added, stack_max);
+        slots.push_back({id, n});
+        added += n;
+    }
+    return added;
+}
+// Takes up to `count` out of slot `index` (the slot goes when it empties). Returns how many came out.
+inline int slots_take(std::vector<Stack>& slots, int index, int count) {
+    if (index < 0 || index >= int(slots.size()) || count <= 0) return 0;
+    int n = std::min(count, slots[size_t(index)].count);
+    slots[size_t(index)].count -= n;
+    if (slots[size_t(index)].count <= 0) slots.erase(slots.begin() + index);
+    return n;
+}
+// Slot `i` as a crafting "have": its item id is -(1 + i), so a plan can tell slot takes from inventory takes.
+inline int32_t slot_item_id(int i) { return -1 - i; }
+inline int slot_of_item_id(int32_t item_id) { return item_id < 0 ? int(-1 - item_id) : -1; }
+inline std::vector<Have> slot_haves(const std::vector<Stack>& slots) {
+    std::vector<Have> h;
+    for (int i = 0; i < int(slots.size()); ++i) h.push_back({slots[size_t(i)].id, "", slots[size_t(i)].count, slot_item_id(i)});
+    return h;
+}
+// Does a bench take this thing into its input slots: an input of one of its known recipes (fuel goes in the fuel slot).
+template <class Knows> inline bool bench_accepts(const std::vector<Recipe>& recipes, Bench b, const std::string& id, Knows&& knows) {
+    for (const auto& r : recipes) {
+        if (r.bench != b || !knows(r)) continue;
+        for (const auto& in : r.inputs) if (input_matches(in.id, id, "")) return true;
+    }
+    return false;
+}
+
+// What a player looks at: the placed part nearest the view ray (within its radius of the ray, 0.3 to `reach`
+// metres ahead). -1 if none. Positions are part origins, so the radius is generous (half the part plus 0.6 m).
+struct Target { double x, y, z, radius; };
+inline int pick_target(const std::vector<Target>& t, const double eye[3], const double dir[3], double reach = 4.5) {
+    double len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if (!(len > 1e-6)) return -1;
+    double d[3] = {dir[0] / len, dir[1] / len, dir[2] / len};
+    int best = -1; double best_score = 1e18;
+    for (int i = 0; i < int(t.size()); ++i) {
+        double v[3] = {t[size_t(i)].x - eye[0], t[size_t(i)].y - eye[1], t[size_t(i)].z - eye[2]};
+        double along = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+        if (along < 0.3 || along > reach) continue;
+        double p[3] = {v[0] - d[0] * along, v[1] - d[1] * along, v[2] - d[2] * along};
+        double perp = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        double r = std::max(0.4, t[size_t(i)].radius);
+        if (perp > r) continue;
+        double score = perp / r + along * 0.05;
+        if (score < best_score) { best_score = score; best = i; }
+    }
+    return best;
+}
+// A part's look radius from its size in cells.
+inline double part_radius(const PartDef& p) { return 0.5 * std::max(p.cells[0], std::max(p.cells[1], p.cells[2])) * cell_metres() + 0.6; }
+
+// ------------------------------------------------------------------ felled trees and the vegetation list
+// Felled trees still down (not grown back) that know where they fell.
+struct Spot { double x, z; };
+inline std::vector<Spot> felled_spots(const WorldState& w, int64_t today) {
+    std::vector<Spot> out;
+    for (const auto& [k, t] : w.trees)
+        if (t.spot && t.felled_day > 0 && today < t.felled_day + kTreeRegrowDays) out.push_back({t.x, t.z});
+    return out;
+}
+// Which vegetation positions (x, z pairs) are felled trees: for each spot, the nearest position within `radius`
+// metres on the ground plane (the hit is on the bark, the position is the trunk's foot). Sorted, no repeats.
+inline constexpr double kTreeHideRadius = 2.0;
+inline std::vector<int> felled_hits(const std::vector<Spot>& positions, const std::vector<Spot>& felled, double radius = kTreeHideRadius) {
+    std::vector<int> out;
+    for (const auto& f : felled) {
+        int best = -1; double bd = radius * radius;
+        for (int i = 0; i < int(positions.size()); ++i) {
+            double dx = positions[size_t(i)].x - f.x, dz = positions[size_t(i)].z - f.z, d = dx * dx + dz * dz;
+            if (d <= bd) { bd = d; best = i; }
+        }
+        if (best >= 0) out.push_back(best);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+// The felled spots nearest a point, at most `cap` (what the host sends a joiner).
+inline std::vector<Spot> nearest_spots(std::vector<Spot> v, double x, double z, size_t cap) {
+    if (v.size() > cap) {
+        std::nth_element(v.begin(), v.begin() + ptrdiff_t(cap), v.end(), [&](const Spot& a, const Spot& b) {
+            return (a.x - x) * (a.x - x) + (a.z - z) * (a.z - z) < (b.x - x) * (b.x - x) + (b.z - z) * (b.z - z);
+        });
+        v.resize(cap);
+    }
+    return v;
+}
+
 
 // ------------------------------------------------------------------ the Workshop screen and its wire format
 // The host builds one screen per player (its own, and each joiner's at the joiner's position and inventory) as tabs
 // and rows; a joiner gets it over the mod's own message line (steam_messages.h) and sends back which row he
 // pressed. One format for both, so the host's screen and a joiner's are the same code.
-enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel };
+// PutIn: a = carried item id into the open bench's input slots; TakeOut: a = slot, b = 0 input / 1 output.
+enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Last = TakeOut };
 struct Row { std::string label, detail, button; Act act = Act::None; int a = 0, b = 0; bool enabled = true; std::string id; };
 struct Tab { std::string name; std::vector<Row> rows; };
 struct Screen {
     std::vector<Tab> tabs;
     std::string title, status, footer;
     bool any = false;          // anything to show here (a bench, generator or planter in range, or the hand tab)
+    std::string target;        // the placed part the player looks at (its name), empty if none
+    int ta = 0, tb = 0;        // its vehicle and component id
+    bool panel = false;        // this screen is one part's own menu (opened with the use key), not the Workshop
+    bool has_felled = false;   // `felled` came with this message (joiners: felled trees to hide)
+    std::vector<Spot> felled;
 };
 inline constexpr int32_t kChannel = 0x41504F43;   // "APOC": far from the game's channels and AnyCareer's
 inline constexpr size_t kMaxMessage = 60 * 1024;
@@ -1086,6 +1225,11 @@ inline std::string clean(const std::string& s) {
 inline std::string encode_screen(const Screen& s) {
     std::string o = "APOC1 S\n";
     o += "H\t" + clean(s.title) + "\t" + clean(s.status) + "\t" + clean(s.footer) + "\n";
+    if (!s.target.empty() || s.panel) o += "L\t" + clean(s.target) + "\t" + std::to_string(s.ta) + "\t" + std::to_string(s.tb) + "\t" + (s.panel ? "1" : "0") + "\n";
+    if (s.has_felled) {
+        o += "G\n";
+        for (const auto& f : s.felled) { if (o.size() > kMaxMessage / 2) break; char b[64]; std::snprintf(b, sizeof b, "F\t%.2f\t%.2f\n", f.x, f.z); o += b; }
+    }
     for (const auto& t : s.tabs) {
         o += "T\t" + clean(t.name) + "\n";
         for (const auto& r : t.rows) {
@@ -1110,6 +1254,9 @@ inline bool decode_screen(const std::string& text, Screen& s) {
     while (std::getline(in, line)) {
         auto f = split_tabs(line);
         if (f[0] == "H" && f.size() >= 4) { s.title = f[1]; s.status = f[2]; s.footer = f[3]; }
+        else if (f[0] == "L" && f.size() >= 5) { s.target = f[1]; s.ta = std::atoi(f[2].c_str()); s.tb = std::atoi(f[3].c_str()); s.panel = f[4] == "1"; }
+        else if (f[0] == "G") s.has_felled = true;
+        else if (f[0] == "F" && f.size() >= 3 && s.has_felled) s.felled.push_back({std::atof(f[1].c_str()), std::atof(f[2].c_str())});
         else if (f[0] == "T" && f.size() >= 2) s.tabs.push_back({f[1], {}});
         else if (f[0] == "R" && f.size() >= 9 && !s.tabs.empty()) {
             Row r; r.label = f[1]; r.detail = f[2]; r.button = f[3]; r.act = Act(std::atoi(f[4].c_str())); r.a = std::atoi(f[5].c_str());
@@ -1120,17 +1267,20 @@ inline bool decode_screen(const std::string& text, Screen& s) {
     s.any = !s.tabs.empty();
     return true;
 }
-struct Request { Act act = Act::None; int a = 0, b = 0; bool open = false; float yaw = 0; };
+// panel, pa, pb: the part menu the player has open (its vehicle and component id), sent with every request.
+struct Request { Act act = Act::None; int a = 0, b = 0; bool open = false; float yaw = 0; bool panel = false; int pa = 0, pb = 0; };
 inline std::string encode_request(const Request& r) {
-    char b[128];
-    std::snprintf(b, sizeof b, "APOC1 Q %d %d %d %d %.4f", int(r.act), r.a, r.b, r.open ? 1 : 0, double(r.yaw));
+    char b[160];
+    std::snprintf(b, sizeof b, "APOC1 Q %d %d %d %d %.4f %d %d %d", int(r.act), r.a, r.b, r.open ? 1 : 0, double(r.yaw), r.panel ? 1 : 0, r.pa, r.pb);
     return b;
 }
 inline bool decode_request(const std::string& t, Request& r) {
-    int act = 0, a = 0, b = 0, open = 0; double yaw = 0;
-    if (std::sscanf(t.c_str(), "APOC1 Q %d %d %d %d %lf", &act, &a, &b, &open, &yaw) != 5) return false;
-    if (act < 0 || act > int(Act::Cancel)) return false;
+    int act = 0, a = 0, b = 0, open = 0, panel = 0, pa = 0, pb = 0; double yaw = 0;
+    int n = std::sscanf(t.c_str(), "APOC1 Q %d %d %d %d %lf %d %d %d", &act, &a, &b, &open, &yaw, &panel, &pa, &pb);
+    if (n != 5 && n != 8) return false;   // 5: an older joiner (no part menu)
+    if (act < 0 || act > int(Act::Last)) return false;
     r.act = Act(act); r.a = a; r.b = b; r.open = open != 0; r.yaw = float(yaw);
+    r.panel = n == 8 && panel != 0; r.pa = r.panel ? pa : 0; r.pb = r.panel ? pb : 0;
     return true;
 }
 // In-game day count from the time of day (0 midnight .. 1): one more day each time it wraps past midnight.
