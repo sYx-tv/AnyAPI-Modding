@@ -17,7 +17,9 @@ GATHERED = {"apoc_log": 1, "apoc_stone": 1, "apoc_iron_ore": 1.5, "apoc_copper_o
             "apoc_crude_oil": 3, "apoc_scrap_metal": 1, "apoc_latex": 1.5, "apoc_cloth": 1, "apoc_aluminium": 4, "apoc_potato": 1,
             "apoc_corn": 1, "apoc_tomato": 1, "apoc_wheat": 1, "apoc_blueprint": 20, "apoc_military_alloy": 25, "apoc_circuit_core": 25,
             "apoc_power_cell": 25, "meat": 2, "water": 0.5, "apoc_glass": 3, "apoc_rubber": 2.5, "apoc_plastic": 2.5, "apoc_copper": 3,
-            "apoc_steel": 3, "apoc_wiring": 2}
+            "apoc_steel": 3, "apoc_wiring": 2,
+            # APOC_VAULT bunker-only materials (boss drops and vaults only)
+            "apoc_mutagen_gland": 40, "apoc_composite_plate": 40, "apoc_servo_actuator": 40, "apoc_reactor_core": 150}
 BENCH_OF_PART = {"apoc_bench_sawmill": "Sawmill", "apoc_bench_workbench": "Workbench", "apoc_bench_forge": "Forge",
                  "apoc_bench_machine_shop": "Machine Shop", "apoc_bench_electronics": "Electronics Bench", "apoc_bench_refinery": "Refinery",
                  "apoc_bench_gunsmith": "Gunsmith Bench", "apoc_bench_stove": "Camp Stove", "apoc_bench_fab_lab": "Fab Lab"}

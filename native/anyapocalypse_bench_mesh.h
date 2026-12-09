@@ -428,6 +428,41 @@ inline bool build_bench(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
             k.rod({W * 0.5, H, D * 0.5}, {W * 0.5, H + 0.05, D * 0.5}, 0.02, steel, 8);   // lift eye
             Cy({W * 0.15, H, D * 0.3}, {W * 0.15, H + 0.08, D * 0.3}, 0.03, rgb(60, 60, 60), 10);
         }
+    } else if (id == "apoc_gen_reactor") {   // APOC_VAULT: the Compact Reactor (a bunker Reactor Core in a shielded cask)
+        const C glow = rgb(90, 240, 255), lead = rgb(78, 82, 90), haz = rgb(236, 190, 30);
+        B(0, 0, 0, W, 0.08, D, rgb(56, 58, 62));                                          // skid
+        B(W - 0.14, 0.12, D * 0.38, W, 0.38, D * 0.62, rgb(60, 64, 70));                  // terminal box (the electric port is on its +x face)
+        B(W - 0.141, 0.3, D * 0.42, W - 0.139, 0.34, D * 0.58, haz);
+        if (v == 0) {   // A: an upright shielded cask: lead base ring, steel drum with glowing window bands, domed lid, cooling fins
+            const double cx = W * 0.45, cz = D * 0.5, r = std::min(W, D) * 0.34;
+            Cy({cx, 0.08, cz}, {cx, 0.2, cz}, r + 0.04, lead, 24);
+            Cy({cx, 0.2, cz}, {cx, H * 0.8, cz}, r, rgb(170, 176, 182), 24);
+            for (double y : {0.35, 0.55, 0.75}) Cy({cx, H * y, cz}, {cx, H * y + 0.04, cz}, r + 0.004, glow, 24);
+            Cy({cx, H * 0.8 - 0.06, cz}, {cx, H * 0.8, cz}, r + 0.008, haz, 24);
+            k.tube({cx, H * 0.8, cz}, {cx, H * 0.95, cz}, r, r * 0.45, lead, 24);
+            Cy({cx, H * 0.95, cz}, {cx, H, cz}, r * 0.3, rgb(60, 60, 64), 16);
+            for (int i = 0; i < 8; ++i) {   // fins
+                double a = i * MeshBuilder::kPi / 4;
+                k.obox({cx + (r + 0.03) * std::cos(a), H * 0.5, cz + (r + 0.03) * std::sin(a)}, {std::cos(a), 0, std::sin(a)}, {0, 1, 0}, {0.03, H * 0.2, 0.006}, rgb(120, 126, 132));
+            }
+            k.rod({cx + r * 0.7, 0.3, cz}, {W - 0.14, 0.3, cz}, 0.025, rgb(40, 40, 44), 10);   // conduit to the terminal box
+        } else {        // B: a containment block: lead-grey cube, radiator banks both sides, a glowing view port, top hatch wheel
+            B(0.08, 0.08, 0.1, W - 0.2, H * 0.82, D - 0.1, lead);
+            B(0.06, H * 0.82, 0.08, W - 0.18, H * 0.86, D - 0.08, shade(lead, 1.2));
+            for (int i = 0; i < 7; ++i) {   // radiator fins on the front and back
+                double x = 0.14 + i * (W - 0.4) / 6;
+                B(x, 0.15, 0.04, x + 0.02, H * 0.75, 0.1, rgb(130, 136, 142));
+                B(x, 0.15, D - 0.1, x + 0.02, H * 0.75, D - 0.04, rgb(130, 136, 142));
+            }
+            B(0.079, H * 0.35, D * 0.35, 0.081, H * 0.6, D * 0.65, glow);   // view port on the -x side
+            B(0.075, H * 0.33, D * 0.33, 0.08, H * 0.62, D * 0.35, haz); B(0.075, H * 0.33, D * 0.65, 0.08, H * 0.62, D * 0.67, haz);
+            const double hx = W * 0.4, hz = D * 0.5;
+            Cy({hx, H * 0.86, hz}, {hx, H * 0.9, hz}, 0.16, rgb(60, 60, 64), 20);
+            Cy({hx, H * 0.95, hz}, {hx, H * 0.97, hz}, 0.12, red, 20);
+            k.rod({hx, H * 0.9, hz}, {hx, H * 0.96, hz}, 0.015, steel, 8);
+            for (int i = 0; i < 4; ++i) { double a = i * MeshBuilder::kPi / 2; k.rod({hx, H * 0.96, hz}, {hx + 0.11 * std::cos(a), H * 0.96, hz + 0.11 * std::sin(a)}, 0.008, red, 6); }
+            for (int i = 0; i < 5; ++i) k.obox({0.2 + 0.12 * i, H * 0.84, 0.079}, {1, 0, 0}, {0.6, 1, 0}, {0.025, 0.03, 0.002}, i % 2 ? black : haz);
+        }
     } else if (id == "apoc_planter") {
         if (v == 0) {   // A: a timber raised bed with soil and sprouts
             B(0, 0, 0, W, H, 0.04, plank); B(0, 0, D - 0.04, W, H, D, plank); B(0, 0, 0, 0.04, H, D, plank); B(W - 0.04, 0, 0, W, H, D, plank);

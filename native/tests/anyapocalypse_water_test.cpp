@@ -83,7 +83,7 @@ int main() {
         CHECK(r.water.size() == 2 && r.water["v3/c9"].steady == 1 && r.water["v3/c9"].supply == -1 && std::fabs(r.water["v8/c1"].supply - 123.25) < 1e-3);
         L::Request q, sent; sent.act = L::Act::WaterSource; sent.a = int(W::Do::Fill); sent.b = 4711; sent.panel = true; sent.pa = 3; sent.pb = 9;
         CHECK(L::decode_request(L::encode_request(sent), q) && q.act == L::Act::WaterSource && q.a == 3 && q.b == 4711 && q.panel && q.pb == 9);
-        CHECK(int(L::Act::Last) == int(L::Act::WaterSource));
+        CHECK(int(L::Act::Last) >= int(L::Act::WaterSource));   // later acts (APOC_VAULT OpenVault) come after it
     }
     // ---- definitions: valid JSON, the stock class, the tap / spout / torque cells where the looks put them; recipes; looks
     {
