@@ -591,13 +591,62 @@ inline void repair(Wear& w) {
 
 // ------------------------------------------------------------------ gathering
 // The ore field: random per world (Nate: random spots are key for exploration). The map is cut into 96 m cells;
-// about one in seven holds a deposit of one kind, richest at its centre. Deposits in a few cells are "quarries":
-// three times as rich, guarded (the mod spawns a pack of zombies there the first time someone digs).
+// about one in seven holds a small outcrop deposit of one kind, richest at its centre. Quarries are separate and
+// rare (Nate 2026-12-09: they were only near the start): one chance per 2 km square over the whole map, placed on
+// land, three times as rich and guarded (the mod spawns a pack of zombies there the first time someone digs).
 enum class Ore { None, Iron, Copper, Coal, Sand, Oil };
 inline constexpr const char* kOreNames[] = {"none", "iron", "copper", "coal", "sand", "oil"};
 struct Deposit { Ore ore = Ore::None; double richness = 0; bool quarry = false; double cx = 0, cz = 0; int64_t cell_x = 0, cell_z = 0; };
-inline constexpr double kOreCell = 96.0;
+inline constexpr double kOreCell = 96.0, kQuarryCell = 2000.0, kQuarryRadius = 40.0, kQuarryChance = 0.5;
+
+// Which world tiles are land (the stock map: rom/data/tiles/0/tile_<x>_<z>_<t>.json, a grid of triangles; a tile
+// with no file is ocean, see docs map-format). Filled once from the tile files; until then everything counts as land.
+struct LandMap {
+    static constexpr int kW = 160, kH = 150;
+    std::vector<uint8_t> bits = std::vector<uint8_t>(size_t(kW) * kH * 2, 0);
+    bool loaded = false;
+    int land_tiles = 0;
+    static bool tile_of(double x, double z, int& tx, int& tz, int& t) {
+        const double b = z / (256.0 * std::sqrt(3.0)), a = (x - 256.0 * b) / 512.0;
+        tx = int(std::floor(a)); tz = int(std::floor(b));
+        t = (a - tx) + (b - tz) > 1.0 ? 1 : 0;
+        return tx >= 0 && tz >= 0 && tx < kW && tz < kH;
+    }
+    void set(int tx, int tz, int t) { if (tx >= 0 && tz >= 0 && tx < kW && tz < kH && (t == 0 || t == 1)) { bits[(size_t(tz) * kW + tx) * 2 + t] = 1; ++land_tiles; } }
+    bool is_land(double x, double z) const {
+        if (!loaded) return true;
+        int tx, tz, t;
+        return tile_of(x, z, tx, tz, t) && bits[(size_t(tz) * kW + tx) * 2 + t];
+    }
+    // The map's extent in metres (x, z), for listing every quarry.
+    static double max_x() { return 512.0 * kW + 256.0 * kH; }
+    static double max_z() { return 256.0 * std::sqrt(3.0) * kH; }
+};
+inline LandMap& land() { static LandMap m; return m; }
+
+// The quarry of one 2 km square, if it has one: a few tries at a spot on land, at least 300 m inside the square.
+inline Deposit quarry_in(int32_t seed, int64_t qx, int64_t qz) {
+    Deposit d;
+    uint64_t h = mix(uint64_t(uint32_t(seed)) * 0x9e3779b97f4a7c15ull ^ mix(uint64_t(qx) * 83492791ull ^ uint64_t(qz) * 2654435761ull ^ 0x51ull));
+    if (unit(h) >= kQuarryChance) return d;
+    for (int tryn = 0; tryn < 8; ++tryn) {
+        uint64_t k = mix(h ^ uint64_t(tryn + 1) * 0x2545f4914f6cdd1dull);
+        double x = (double(qx) + 0.15 + 0.7 * unit(mix(k ^ 1))) * kQuarryCell, z = (double(qz) + 0.15 + 0.7 * unit(mix(k ^ 2))) * kQuarryCell;
+        if (!land().is_land(x, z)) continue;
+        static const Ore kinds[] = {Ore::Iron, Ore::Iron, Ore::Copper, Ore::Coal, Ore::Coal, Ore::Sand, Ore::Oil};
+        d.ore = kinds[mix(k ^ 3) % 7];
+        d.quarry = true; d.cx = x; d.cz = z; d.cell_x = qx; d.cell_z = qz;
+        return d;
+    }
+    return d;
+}
 inline Deposit deposit_at(int32_t seed, double x, double z) {
+    {   // a quarry here?
+        int64_t qx = int64_t(std::floor(x / kQuarryCell)), qz = int64_t(std::floor(z / kQuarryCell));
+        Deposit q = quarry_in(seed, qx, qz);
+        double dist = q.ore == Ore::None ? 1e18 : std::hypot(x - q.cx, z - q.cz);
+        if (dist < kQuarryRadius) { q.richness = std::max(0.0, 1.0 - dist / kQuarryRadius) * 3.0; if (q.richness <= 0) q.ore = Ore::None; return q; }
+    }
     Deposit d;
     d.cell_x = int64_t(std::floor(x / kOreCell)); d.cell_z = int64_t(std::floor(z / kOreCell));
     uint64_t h = mix(uint64_t(uint32_t(seed)) * 0x100000001b3ull ^ mix(uint64_t(d.cell_x) * 73856093ull ^ uint64_t(d.cell_z) * 19349663ull));
@@ -608,25 +657,31 @@ inline Deposit deposit_at(int32_t seed, double x, double z) {
     d.cx = (double(d.cell_x) + 0.25 + 0.5 * unit(mix(k ^ 1))) * kOreCell;
     d.cz = (double(d.cell_z) + 0.25 + 0.5 * unit(mix(k ^ 2))) * kOreCell;
     double dist = std::hypot(x - d.cx, z - d.cz);
-    d.quarry = (k >> 8) % 6 == 0;
-    double radius = d.quarry ? 40 : 24;
-    d.richness = std::max(0.0, 1.0 - dist / radius) * (d.quarry ? 3.0 : 1.0);
+    d.richness = std::max(0.0, 1.0 - dist / 24.0);
     if (d.richness <= 0) d.ore = Ore::None;
     return d;
 }
-// Every quarry whose centre lies within `radius` metres of (x, z): the map pins (Nate 2026-12-09: show the quarries
-// on the AnyMap map). A cell's deposit is the same wherever in the cell it is asked, so ask at its centre.
+// Every quarry whose centre lies within `radius` metres of (x, z), at full richness.
 inline std::vector<Deposit> quarries_near(int32_t seed, double x, double z, double radius) {
     std::vector<Deposit> out;
-    int64_t x0 = int64_t(std::floor((x - radius) / kOreCell)), x1 = int64_t(std::floor((x + radius) / kOreCell));
-    int64_t z0 = int64_t(std::floor((z - radius) / kOreCell)), z1 = int64_t(std::floor((z + radius) / kOreCell));
+    int64_t x0 = int64_t(std::floor((x - radius) / kQuarryCell)), x1 = int64_t(std::floor((x + radius) / kQuarryCell));
+    int64_t z0 = int64_t(std::floor((z - radius) / kQuarryCell)), z1 = int64_t(std::floor((z + radius) / kQuarryCell));
     for (int64_t cx = x0; cx <= x1; ++cx)
         for (int64_t cz = z0; cz <= z1; ++cz) {
-            Deposit probe = deposit_at(seed, (double(cx) + 0.5) * kOreCell, (double(cz) + 0.5) * kOreCell);
-            if (!probe.quarry) continue;
-            Deposit d = deposit_at(seed, probe.cx, probe.cz);   // at its centre: full richness, ore set
+            Deposit d = quarry_in(seed, cx, cz);
             if (d.ore == Ore::None || std::hypot(d.cx - x, d.cz - z) > radius) continue;
+            d.richness = 3.0;
             out.push_back(d);
+        }
+    return out;
+}
+// Every quarry on the map: the AnyMap pins (Nate 2026-12-09: show the quarries on the map, all of them).
+inline std::vector<Deposit> all_quarries(int32_t seed) {
+    std::vector<Deposit> out;
+    for (int64_t cx = 0; cx * kQuarryCell < LandMap::max_x(); ++cx)
+        for (int64_t cz = 0; cz * kQuarryCell < LandMap::max_z(); ++cz) {
+            Deposit d = quarry_in(seed, cx, cz);
+            if (d.ore != Ore::None) { d.richness = 3.0; out.push_back(d); }
         }
     return out;
 }

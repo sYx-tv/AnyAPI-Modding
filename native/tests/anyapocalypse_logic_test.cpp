@@ -146,21 +146,35 @@ int main() {
 
     // ---- gathering
     {
-        int deposits = 0, quarries = 0, n = 0;
+        int deposits = 0, n = 0;
         for (double x = 0; x < 9600; x += 96) for (double z = 0; z < 9600; z += 96) {
             Deposit d = deposit_at(1234, x + 48, z + 48);
             Deposit c = deposit_at(1234, d.cx ? d.cx : x + 48, d.cz ? d.cz : z + 48);
             ++n;
-            if (c.ore != Ore::None) { ++deposits; quarries += c.quarry; }
+            if (c.ore != Ore::None && !c.quarry) ++deposits;
         }
         CHECK(deposits > n / 12 && deposits < n / 4);   // about one cell in seven
-        CHECK(quarries > 0 && quarries < deposits);
         CHECK(deposit_at(1, 500, 500).ore == deposit_at(1, 500, 500).ore);   // deterministic
-        // quarry pins: about 1 cell in 42 within 2 km, each a real quarry with ore at its centre
-        auto q = quarries_near(31368, 85600, 49880, 2000);
-        CHECK(q.size() > 5 && q.size() < 120);
-        for (const auto& d : q) { CHECK(d.quarry); CHECK(d.ore != Ore::None); CHECK(d.richness > 2.9); CHECK(std::hypot(d.cx - 85600, d.cz - 49880) <= 2000); }
-        std::printf("quarries within 2 km of the seed-31368 start: %d\n", int(q.size()));
+        // quarries: rare, over the whole map, each a real guarded deposit at its centre
+        auto all = all_quarries(31368);
+        CHECK(all.size() > 200 && all.size() < 1400);   // no land map loaded: the whole rectangle counts
+        for (const auto& d : all) { Deposit c = deposit_at(31368, d.cx + 5, d.cz); CHECK(c.quarry && c.ore == d.ore && c.richness > 2.5); }
+        // with a land map, only land quarries (one island of tiles)
+        {
+            LandMap& m = land();
+            for (int tx = 140; tx < 170 - 10; ++tx) for (int tz = 100; tz < 120; ++tz) { m.set(tx, tz, 0); m.set(tx, tz, 1); }
+            m.loaded = true;
+            auto on_land = all_quarries(31368);
+            CHECK(!on_land.empty() && on_land.size() < 60);
+            for (const auto& d : on_land) CHECK(m.is_land(d.cx, d.cz));
+            int tx, tz, t;
+            CHECK(LandMap::tile_of(512 * 91 + 256 * 111 + 256, 256 * std::sqrt(3.0) * (111 + 1.0 / 3), tx, tz, t) && tx == 91 && tz == 111 && t == 0);
+            CHECK(LandMap::tile_of(512 * 91 + 256 * 111 + 512, 256 * std::sqrt(3.0) * (111 + 2.0 / 3), tx, tz, t) && tx == 91 && tz == 111 && t == 1);
+            std::printf("quarries: %d on the whole rectangle, %d on a %d-tile test island\n", int(all.size()), int(on_land.size()), m.land_tiles);
+            m = LandMap();
+        }
+        auto q = quarries_near(31368, 85600, 49880, 6000);
+        for (const auto& d : q) { CHECK(d.quarry); CHECK(std::hypot(d.cx - 85600, d.cz - 49880) <= 6000); }
         Deposit iron; iron.ore = Ore::Iron; iron.richness = 1;
         int ore = 0;
         for (int s = 0; s < 1000; ++s) for (auto& st : mine_swing(Tool::Pickaxe, iron, s)) if (st.id == "apoc_iron_ore") ore += st.count;

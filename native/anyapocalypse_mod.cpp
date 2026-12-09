@@ -208,6 +208,36 @@ bool gameplay() { AnyUiSnapshotV1 s; return ui && ui->copy(&s) && s.kind == ANY_
 bool survival_mode() { uint32_t m = g_mode; return m != ANY_MODE_CREATIVE && m != ANY_MODE_SANDBOX; }
 double seconds_now() { return double(GetTickCount64()) / 1000.0; }
 
+// ================================================================== land tiles (background thread, once)
+// Which world triangles are land, from the stock tile files (a missing file is ocean; height in 32 m steps, 0 and
+// below and the "shallow" pieces are water). Quarries are only placed on land.
+void load_land(const std::filesystem::path& game) {
+    L::LandMap& m = L::land();
+    std::error_code ec;
+    int files = 0;
+    for (const auto& e : std::filesystem::directory_iterator(game / L"rom" / L"data" / L"tiles" / L"0", ec)) {
+        std::string name = utf8(e.path().filename());
+        int tx = 0, tz = 0, t = 0;
+        if (std::sscanf(name.c_str(), "tile_%d_%d_%d.json", &tx, &tz, &t) != 3) continue;
+        ++files;
+        std::string text = read_text(e.path());
+        auto value = [&](const char* key) -> std::string {
+            size_t k = text.find(key);
+            if (k == std::string::npos) return {};
+            size_t c = text.find(':', k);
+            if (c == std::string::npos) return {};
+            size_t b = text.find_first_not_of(" \t\r\n\"", c + 1), en = text.find_first_of(",}\"\r\n", b);
+            return b == std::string::npos ? std::string() : text.substr(b, en == std::string::npos ? std::string::npos : en - b);
+        };
+        std::string def = value("\"definition_name\""), height = value("\"height\"");
+        int h = height.empty() ? 0 : std::atoi(height.c_str());
+        if (h >= 1 && def.rfind("shallow", 0) != 0) m.set(tx, tz, t);
+    }
+    std::atomic_thread_fence(std::memory_order_release);
+    m.loaded = files > 0;
+    log(files ? 0 : 1, "APOC_LAND files=%d land=%d", files, m.land_tiles);
+}
+
 // ================================================================== definition files (background thread, once)
 // Items are clones of stock entries by class (every field kept, a few replaced), so the game's own parser and
 // look apply. Materials clone the ammo box (stacks, counts), tools and guns clone the class named in the table.
@@ -1705,15 +1735,14 @@ void draw_screen(const AnyFrameV1* f, const L::Screen& s) {
 // local client scene (as AnyMap's map_actors.h reads it), pins for quarries within 2 km, redone as you travel.
 namespace pins {
 constexpr ptrdiff_t client_scene = 0xfb0, scene_world_seed = 0x10 + 8;
-constexpr double kRadius = 2000, kRedo = 400;
 std::atomic<uint8_t**> client_ref{};
 const AnyMapPinsV1* api;
-double looked = 0, centre_x = 1e18, centre_z = 1e18;
+double looked = 0;
 int32_t seed = 0;
 std::vector<std::string> shown;
 void clear() {
     if (api) for (const auto& id : shown) api->remove(kModId, id.c_str());
-    shown.clear(); centre_x = centre_z = 1e18;
+    shown.clear();
 }
 int32_t local_seed() {
     uint8_t** ref = client_ref.load();
@@ -1730,13 +1759,13 @@ void update(bool live, bool have_pos, double x, double z) {
     }
     if (!api) return;
     if (!live) { if (!shown.empty()) { clear(); seed = 0; } return; }
-    if (!have_pos) return;
+    (void)have_pos; (void)x; (void)z;
     int32_t s = local_seed();
-    if (!s) return;
-    if (s == seed && std::hypot(x - centre_x, z - centre_z) < kRedo) return;
+    if (!s || !L::land().loaded) return;
+    if (s == seed) return;
     clear();
-    seed = s; centre_x = x; centre_z = z;
-    for (const auto& d : L::quarries_near(seed, x, z, kRadius)) {
+    seed = s;
+    for (const auto& d : L::all_quarries(seed)) {
         AnyMapPinV1 pin;
         pin.x = d.cx; pin.z = d.cz; pin.color = 0xffd2553c;
         std::snprintf(pin.owner, sizeof pin.owner, "%s", kModId);
@@ -1748,7 +1777,7 @@ void update(bool live, bool have_pos, double x, double z) {
         if (api->set(&pin)) shown.push_back(pin.id);
     }
     static int logs = 4;
-    if (logs-- > 0) log(0, "APOC_MAP seed=%d quarry_pins=%d around=(%.0f, %.0f)", seed, int(shown.size()), x, z);
+    if (logs-- > 0) log(0, "APOC_MAP seed=%d quarry_pins=%d (whole map)", seed, int(shown.size()));
 }
 }  // namespace pins
 
@@ -1900,6 +1929,7 @@ void install() {
         std::error_code ec;
         std::filesystem::create_directories(g_data_dir, ec);
         if (!write_items(game) || !write_parts(game)) { log(2, "APOC_OFF reason=could_not_write_definitions"); return; }
+        load_land(game);
         if (!h_tick.install(tick, (void*)&hk_tick) || !h_inv_add.install(inv_add, (void*)&hk_inv_add) || !h_part_add.install(part_add, (void*)&hk_part_add)) {
             remove_hooks();
             log(2, "APOC_OFF reason=hook_cell_not_writable");
