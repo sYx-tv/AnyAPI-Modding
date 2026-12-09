@@ -1,0 +1,1863 @@
+// AnyApocalypse: the survival overhaul. Materials, tools and guns (new items), benches, generators, planters and
+// base pieces (new parts), new zombie kinds, gathering (trees and rock with melee tools), salvage (wrecks, with
+// noise that pulls zombies), crafting at specialist benches (instant and timed, fuel and power), blueprints shared
+// by the crew, quality and wear on engines with bench repairs, farming, loot reweighting (with a vanilla toggle),
+// bunker bonus loot, and harsher cold and sickness rates. The rules live in anyapocalypse_logic.h; this file is the
+// game glue.
+//
+// Co-op: everything runs on the host's server thread. A joiner's Workshop screen is built by the host at the
+// joiner's position and from the joiner's inventory, sent over the mod's own Steam message line
+// (steam_messages.h), and the joiner sends back which button he pressed. Gathering runs on the host's melee hook,
+// so it works for every player. Every player needs the mod (the items and parts are definitions).
+//
+// EXPERIMENTAL. Hooks game functions through the experimental SDK (anyapocalypse_bindings.h): Anymaker 0.2.0 /
+// Steam build 26328453 only. First runs are diagnostic: read anymaker_modding.log (lines start APOC_).
+#define NOMINMAX
+#include <windows.h>
+#include "anyapi_services_v1.h"
+#include "anyapi_gpu_draw_v1.h"
+#include "anyapi_session_v1.h"
+#include "anyapi_players_v1.h"
+#include "anyapi_ui_state_v1.h"
+#include "anyapi_world_time_v1.h"
+#include "mod_controls_v1.h"
+#include "anyapi_experimental.hpp"
+#include "anyapocalypse_bindings.h"
+#include "anyapocalypse_logic.h"
+#include "anylaser_mesh.h"
+#include "steam_messages.h"
+#include "route_cell.h"
+#include "vehicle_reads.h"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+// MSVC builds guard the risky game walks with SEH; MinGW (the cloud test build) has no SEH keywords, so there a
+// fault is not caught (as steam_messages.h).
+#if defined(_MSC_VER)
+#define APOC_TRY __try
+#define APOC_EXCEPT __except (EXCEPTION_EXECUTE_HANDLER)
+#else
+#define APOC_TRY if (true)
+#define APOC_EXCEPT else
+#endif
+
+namespace anyapocalypse {
+namespace {
+constexpr const char* kModId = "anyapocalypse";
+using vehicle_reads::rd;
+namespace L = logic;
+
+// Layouts from the 0.2.0 SDK reference (metadata).
+namespace off {
+constexpr ptrdiff_t server_world_seed = 72 + 24;    // m_world_seed (property_s32), its value
+constexpr ptrdiff_t server_peers = 0xa8;
+constexpr ptrdiff_t server_floor_items = 280;
+constexpr ptrdiff_t server_vehicles = 432 + 24;     // m_vehicles container -> _m_elements vector<ref<vehicle>>
+constexpr ptrdiff_t server_actors = 592;            // m_actors (server_scene.actor.container)
+constexpr ptrdiff_t server_physics = 2656;
+constexpr ptrdiff_t server_inventory_defs = 4032;   // its m_definitions vector at +0 (as AnyCareer reads it)
+constexpr ptrdiff_t server_component_defs = 4200 + 8;
+constexpr ptrdiff_t server_zombie_defs = 4392 + 8;
+constexpr ptrdiff_t server_loot_level = 5400;
+constexpr ptrdiff_t peer_position = 0x1a18;
+constexpr ptrdiff_t peer_actor = 6648;
+constexpr ptrdiff_t actor_inventory = 1920;
+constexpr ptrdiff_t item_id = 0, item_name = 16, item_class = 48;
+constexpr ptrdiff_t item_tech_tier = 792, item_spawn_probability = 800, item_category = 816;
+constexpr ptrdiff_t part_id = 0, part_name = 16, part_class = 48, part_category = 440, part_is_building = 433;
+constexpr ptrdiff_t part_tech_tier = 728, part_spawn_probability = 736;
+constexpr ptrdiff_t item_world_id = 64 + 24;
+constexpr ptrdiff_t item_world_definition = 144;
+constexpr ptrdiff_t ammo_count = 152;
+constexpr ptrdiff_t part_stack_count = 184;
+constexpr ptrdiff_t part_definition = 216;
+constexpr ptrdiff_t property_value = 24;
+constexpr ptrdiff_t vehicle_id = 64;
+constexpr ptrdiff_t vehicle_grids = 72 + 24;
+constexpr ptrdiff_t vehicle_transform = 1512;
+constexpr ptrdiff_t grid_components = 72 + 24;
+constexpr ptrdiff_t component_id = 64;
+constexpr ptrdiff_t component_definition = 312;
+constexpr ptrdiff_t engine_rps = 1424;
+constexpr ptrdiff_t engine_temperature = 1432;
+}  // namespace off
+
+constexpr int kPropertySetSlot = 5;
+constexpr int32_t kStoreSystem = 1;
+constexpr uint32_t kRefDtorRva = 0x4e1b0;
+constexpr uint32_t kGroupTerrain = 1u << 0, kGroupTree = 1u << 1, kGroupVehicle = 1u << 3;
+constexpr double kReach = 3.2;                       // metres a melee swing reaches for gathering
+constexpr double kScanRange = 150;                   // vehicles this close to a player are scanned for parts and wear
+
+struct Vec3 { double x, y, z; };
+struct Mat34 { double v0[3], v1[3], v2[3], t[3]; };
+struct GamePath { int32_t store; uint32_t pad; anymaker::gc_string_view path; };
+struct Ray { double origin[3]; double normal[3]; };
+struct RaycastHit { uint8_t bytes[72]; };            // physics.raycast_hit: m_object +0, m_distance +16, m_position +24, m_normal +48
+static_assert(sizeof(Mat34) == 96 && sizeof(GamePath) == 24 && sizeof(Ray) == 48 && sizeof(RaycastHit) == 72, "layouts");
+using Ref = anymaker::gc_ref_raw<uint8_t>;
+
+using tick_t = void (*)(uint8_t* scene, uint8_t* server);
+using get_by_id_t = void (*)(uint8_t** ret, uint8_t* container, const int32_t* id);
+using inv_add_t = void (*)(void* container, const void* file, const void* outfit);
+using add2_t = void (*)(void* container, const void* file);
+using file_ctor_t = void (*)(void* file);
+using file_load_t = void (*)(bool* ret, void* file, const void* path);
+using get_definition_t = void (*)(const uint8_t** ret, const void* container, const anymaker::gc_string_view* id);
+using create_item_t = void (*)(Ref* ret, const uint8_t* definition, uint8_t* scene);
+using floor_create_t = void (*)(uint8_t** ret, uint8_t* floor_items, uint8_t* physics, const Mat34* transform, const Vec3* velocity, const Ref* item);
+using property_set_s32_t = void (*)(uint8_t* property, const int32_t* value);
+using string_ctor_t = void (*)(anymaker::gc_string_view*, const char*);
+using vector_life_t = void (*)(anymaker::gc_vector_raw*);
+using get_items_t = void (*)(uint8_t* inventory, anymaker::gc_vector_raw* out);
+using destroy_item_t = void (*)(Ref* ret, uint8_t* inventory, const int32_t* item_id);
+using component_set_t = void (*)(uint8_t* item, const uint8_t* component_definition, const int32_t* count);
+using ref_dtor_t = void (*)(Ref*);
+using ammo_box_init_t = void (*)(uint8_t* item);
+using melee_t = void (*)(uint8_t* self, uint8_t* server, uint8_t* scene, uint8_t* actor, const int32_t* arg, bool* out);
+using raycast_t = void (*)(bool* ret, uint8_t* physics, const Ray* ray, const double* length, anymaker::gc_vector_raw* hits);
+using get_group_t = void (*)(int32_t* ret, const void* object);
+using transform_t = void (*)(Mat34* ret, const uint8_t* object);
+using create_zombie_t = void (*)(uint8_t** ret, uint8_t* actors, uint8_t* scene, const uint8_t* definition, const Mat34* at, const Vec3* target);
+using create_zombie_plain_t = void (*)(uint8_t** ret, uint8_t* actors, uint8_t* scene, const uint8_t* definition, const Mat34* at);
+using generate_loot_t = void (*)(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* level);
+
+AnyModHostV1 host;
+const AnyUiStateV1* ui;
+const AnyGpuDrawV1* gpu;
+const AnyWorldTimeV1* world_time;
+const AnySessionV1* session;
+const ModControlsV1* controls;
+uint64_t workshop_action;
+std::atomic<bool> g_stop{false}, g_ready{false};
+std::atomic<uint32_t> g_mode{ANY_MODE_UNKNOWN};
+
+anymaker::cell_hook h_tick, h_inv_add, h_part_add, h_zombie_add, h_ammo_init, h_melee, h_loot;
+get_by_id_t peer_by_id;
+file_ctor_t inv_file_ctor, inv_file_dtor, part_file_ctor, part_file_dtor, zombie_file_ctor, zombie_file_dtor;
+file_load_t inv_file_load, part_file_load, zombie_file_load;
+get_definition_t inv_get, part_get;
+create_item_t create_item;
+floor_create_t floor_create;
+string_ctor_t string_ctor;
+vector_life_t item_vector_ctor, item_vector_dtor, hit_vector_ctor, hit_vector_dtor;
+get_items_t get_items;
+destroy_item_t destroy_item;
+component_set_t component_set;
+ref_dtor_t ref_dtor;
+raycast_t raycast;
+get_group_t get_group;
+transform_t view_transform, component_transform;
+create_zombie_t create_zombie_investigate;
+create_zombie_plain_t create_zombie;
+double* g_rate_globals[3]{};                        // infection, cold, hot max seconds
+double g_rate_stock[3]{};
+
+std::filesystem::path g_data_dir;                   // mods/AnyApocalypse
+std::string g_items_json, g_parts_json, g_zombies_json;
+thread_local bool t_adding = false;
+
+void log(int level, const char* fmt, ...) {
+    if (!host.log) return;
+    char buf[1024];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    host.log(uint32_t(level), kModId, buf);
+}
+std::string read_string(const uint8_t* at) {
+    if (!anymaker::readable(at, sizeof(anymaker::gc_string_view))) return {};
+    anymaker::gc_string_view s; std::memcpy(&s, at, sizeof s);
+    if (!s.data || s.length <= 0 || s.length > 256 || !anymaker::readable(s.data, size_t(s.length))) return {};
+    return std::string(s.data, size_t(s.length));
+}
+std::string utf8(const std::filesystem::path& p) { auto u = p.u8string(); return std::string(u.begin(), u.end()); }
+std::wstring wide(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(size_t(std::max(n, 0)), L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+    return w;
+}
+std::string read_text(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+bool write_text(const std::filesystem::path& p, const std::string& text) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), std::streamsize(text.size()));
+    out.close();
+    return bool(out);
+}
+bool gameplay() { AnyUiSnapshotV1 s; return ui && ui->copy(&s) && s.kind == ANY_UI_GAMEPLAY; }
+bool survival_mode() { uint32_t m = g_mode; return m != ANY_MODE_CREATIVE && m != ANY_MODE_SANDBOX; }
+double seconds_now() { return double(GetTickCount64()) / 1000.0; }
+
+// ================================================================== definition files (background thread, once)
+// Items are clones of stock entries by class (every field kept, a few replaced), so the game's own parser and
+// look apply. Materials clone the ammo box (stacks, counts), tools and guns clone the class named in the table.
+std::string stock_entry_of_class(const assetjson::Value& root, const std::string& text, const std::string& cls) {
+    for (const auto& def : root.get("definitions").array)
+        if (def.kind == 'o' && def.get("class").text == cls) return text.substr(def.begin, def.end - def.begin);
+    return {};
+}
+
+bool write_items(const std::filesystem::path& game) {
+    std::string text = read_text(game / L"rom" / L"data" / L"inventory_definitions.json");
+    if (text.empty()) { log(2, "APOC_ITEMS ok=0 reason=no_stock_item_file"); return false; }
+    assetjson::Value root;
+    try { root = assetjson::Parser(text).parse(); } catch (const std::exception&) { log(2, "APOC_ITEMS ok=0 reason=stock_items_unreadable"); return false; }
+    std::string ammo = stock_entry_of_class(root, text, "ammo_box");
+    if (ammo.empty()) { log(2, "APOC_ITEMS ok=0 reason=no_ammo_box"); return false; }
+    std::vector<std::string> entries;
+    int materials = 0, tools = 0, guns = 0;
+    for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); if (!e.empty()) { entries.push_back(e); ++materials; } }
+    for (const auto& t : L::kTools) {
+        std::string tmpl = stock_entry_of_class(root, text, t.template_class);
+        std::string e = tmpl.empty() ? std::string() : L::tool_entry(tmpl, t);
+        if (!e.empty()) { entries.push_back(e); ++tools; } else log(1, "APOC_ITEMS tool=%s skipped (no stock %s)", t.id, t.template_class);
+    }
+    for (const auto& g : L::kGuns) {
+        std::string tmpl = stock_entry_of_class(root, text, g.template_class);
+        std::string e = tmpl.empty() ? std::string() : L::gun_entry(tmpl, g);
+        if (!e.empty()) { entries.push_back(e); ++guns; } else log(1, "APOC_ITEMS gun=%s skipped (no stock %s)", g.id, g.template_class);
+    }
+    std::string out = "{\n  \"definitions\": [\n";
+    for (size_t i = 0; i < entries.size(); ++i) out += entries[i] + (i + 1 < entries.size() ? ",\n" : "\n");
+    out += "  ]\n}\n";
+    std::filesystem::path file = g_data_dir / L"apoc_items.json";
+    if (!write_text(file, out)) { log(2, "APOC_ITEMS ok=0 reason=could_not_write"); return false; }
+    g_items_json = utf8(file);
+    log(0, "APOC_ITEMS ok=1 materials=%d tools=%d guns=%d", materials, tools, guns);
+    return true;
+}
+
+// Placeholder part looks (Nate: real looks come in phase 2, three options each): a coloured block of the part's
+// size with a darker band, on the stock compass mesh's header (the GpsPart / AnyLaser route).
+std::string write_part_mesh(const std::filesystem::path& game, const L::PartDef& p, const std::vector<uint8_t>& stock) {
+    anylaser::MeshBuilder b;
+    const double c = L::cell_metres();
+    double lo[3], hi[3];
+    for (int i = 0; i < 3; ++i) { lo[i] = -c / 2; hi[i] = (std::max(1, p.cells[i]) - 0.5) * c; }
+    b.box(lo, hi, p.colour);
+    uint8_t dark[3] = {uint8_t(p.colour[0] / 2), uint8_t(p.colour[1] / 2), uint8_t(p.colour[2] / 2)};
+    double band_lo[3] = {lo[0] - 0.004, lo[1] + (hi[1] - lo[1]) * 0.8, lo[2] - 0.004};
+    double band_hi[3] = {hi[0] + 0.004, lo[1] + (hi[1] - lo[1]) * 0.9, hi[2] + 0.004};
+    if (p.kind != L::PartKind::Base) b.box(band_lo, band_hi, dark);
+    std::string name = std::string(p.id) + "_a";
+    std::vector<uint8_t> mesh = anylaser::encode_mesh(stock, b, name.c_str());
+    if (mesh.empty()) return "meshes/components/compass_sensor_a.mesh";
+    std::filesystem::path file = game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh");
+    if (!write_text(file, std::string(mesh.begin(), mesh.end()))) return "meshes/components/compass_sensor_a.mesh";
+    return "meshes/components/" + name + ".mesh";
+}
+
+bool write_parts(const std::filesystem::path& game) {
+    std::string s = read_text(game / L"rom" / L"meshes" / L"components" / L"compass_sensor_a.mesh");
+    std::vector<uint8_t> stock(s.begin(), s.end());
+    std::string out = "{\n  \"definitions\": [\n";
+    int looks = 0;
+    for (int i = 0; i < L::kPartCount; ++i) {
+        std::string mesh = write_part_mesh(game, L::kParts[i], stock);
+        if (mesh.find("compass_sensor_a") == std::string::npos) ++looks;
+        out += L::part_entry(L::kParts[i], mesh) + (i + 1 < L::kPartCount ? ",\n" : "\n");
+    }
+    out += "  ]\n}\n";
+    std::filesystem::path file = g_data_dir / L"apoc_parts.json";
+    if (!write_text(file, out)) { log(2, "APOC_PARTS ok=0 reason=could_not_write"); return false; }
+    g_parts_json = utf8(file);
+    log(0, "APOC_PARTS ok=1 parts=%d own_meshes=%d", L::kPartCount, looks);
+    return true;
+}
+
+// Zombie kinds: clones of a stock kind with health, speed and damage scaled. Keys a stock entry leaves out take
+// the game's defaults, so the stock values are read with those defaults (zombie_definitions.schema.md).
+bool write_zombies(const std::filesystem::path& game) {
+    std::string text = read_text(game / L"rom" / L"data" / L"zombie_definitions.json");
+    assetjson::Value root;
+    try { root = assetjson::Parser(text).parse(); } catch (const std::exception&) { log(1, "APOC_ZOMBIES ok=0 reason=stock_file_unreadable"); return false; }
+    auto num = [](const assetjson::Value& v, const char* k, double d) { const auto& x = v.get(k); return x.kind == 'd' ? x.number : d; };
+    std::vector<std::string> entries;
+    for (const auto& z : L::kZombies) {
+        std::string base_id = std::string("zombie_") + z.base;
+        for (const auto& def : root.get("definitions").array) {
+            if (def.kind != 'o' || def.get("id").text != base_id) continue;
+            std::string entry = text.substr(def.begin, def.end - def.begin);
+            char b[6][32];
+            std::snprintf(b[0], 32, "%.4f", num(def, "maximum_blood", 6.0) * z.health);
+            std::snprintf(b[1], 32, "%.4f", num(def, "move_speed_walk", 0.8) * z.speed);
+            std::snprintf(b[2], 32, "%.4f", num(def, "move_speed_run", 1.8) * z.speed);
+            std::snprintf(b[3], 32, "%.4f", num(def, "attack_damage", 0.1) * z.damage);
+            std::snprintf(b[4], 32, "%.4f", z.spawn);
+            std::snprintf(b[5], 32, "%.1f", num(def, "attack_knockback", 200.0) * std::max(1.0, z.damage));
+            std::string e = L::clone_entry(entry, {{"id", L::quoted(z.id)}, {"name", L::quoted(z.name)}, {"maximum_blood", b[0]}, {"move_speed_walk", b[1]},
+                                                    {"move_speed_run", b[2]}, {"attack_damage", b[3]}, {"spawn_probability", b[4]}, {"attack_knockback", b[5]}});
+            if (!e.empty()) entries.push_back(e);
+            break;
+        }
+    }
+    if (entries.empty()) { log(1, "APOC_ZOMBIES ok=0 reason=no_base_kinds"); return false; }
+    std::string out = "{\n  \"definitions\": [\n";
+    for (size_t i = 0; i < entries.size(); ++i) out += entries[i] + (i + 1 < entries.size() ? ",\n" : "\n");
+    out += "  ]\n}\n";
+    std::filesystem::path file = g_data_dir / L"apoc_zombies.json";
+    if (!write_text(file, out)) return false;
+    g_zombies_json = utf8(file);
+    log(0, "APOC_ZOMBIES ok=1 kinds=%d", int(entries.size()));
+    return true;
+}
+
+// ================================================================== adding our definitions (both scenes)
+const uint8_t* find_item_def(const void* container, const char* id) {
+    if (!inv_get || !string_ctor) return nullptr;
+    anymaker::gc_string_view s{}; string_ctor(&s, id);
+    const uint8_t* found = nullptr; inv_get(&found, container, &s);
+    return found;
+}
+const uint8_t* find_part_def(const void* container, const char* id) {
+    if (!part_get || !string_ctor) return nullptr;
+    anymaker::gc_string_view s{}; string_ctor(&s, id);
+    const uint8_t* found = nullptr; part_get(&found, container, &s);
+    return found;
+}
+const uint8_t* find_zombie_def(const uint8_t* vector_address, const char* id) {
+    const uint8_t* found = nullptr;
+    vehicle_reads::for_each_ref(vector_address, 4096, [&](uint8_t* def) {
+        if (read_string(def) == id) { found = def; return false; }
+        return true;
+    });
+    return found;
+}
+
+// Loads one of our files into a fresh definition file and hands it to the container through the original add.
+// The path's characters must outlive the call ($string_ctor_cstr makes a non-owning view).
+template <class Add> bool load_and_add(file_ctor_t ctor, file_ctor_t dtor, file_load_t load, const std::string& text, Add&& add) {
+    static std::string kept[8];
+    static std::atomic<int> next{0};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::string& chars = kept[next++ % 8];
+        chars = text;
+        if (attempt) for (char& c : chars) if (c == '\\') c = '/';
+        GamePath path{kStoreSystem, 0, {}};
+        string_ctor(&path.path, chars.c_str());
+        alignas(16) uint8_t file[512]{};
+        ctor(file);
+        bool ok = false;
+        load(&ok, file, &path);
+        if (ok) { t_adding = true; add(file); t_adding = false; }
+        dtor(file);
+        if (ok) return true;
+    }
+    return false;
+}
+
+void hk_inv_add(void* container, const void* file, const void* outfit) {
+    reinterpret_cast<inv_add_t>(h_inv_add.original)(container, file, outfit);
+    if (!g_ready || g_stop || t_adding || !container || g_items_json.empty() || find_item_def(container, L::kMaterials[0].id)) return;
+    bool ok = load_and_add(inv_file_ctor, inv_file_dtor, inv_file_load, g_items_json,
+                           [&](void* f) { reinterpret_cast<inv_add_t>(h_inv_add.original)(container, f, outfit); });
+    static std::atomic<int> logs{4};
+    if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, "APOC_ITEMS added=%d found_after=%d", ok ? 1 : 0, find_item_def(container, L::kMaterials[0].id) ? 1 : 0);
+}
+void hk_part_add(void* container, const void* file) {
+    reinterpret_cast<add2_t>(h_part_add.original)(container, file);
+    if (!g_ready || g_stop || t_adding || !container || g_parts_json.empty() || find_part_def(container, L::kParts[0].id)) return;
+    bool ok = load_and_add(part_file_ctor, part_file_dtor, part_file_load, g_parts_json,
+                           [&](void* f) { reinterpret_cast<add2_t>(h_part_add.original)(container, f); });
+    static std::atomic<int> logs{4};
+    if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, "APOC_PARTS added=%d found_after=%d", ok ? 1 : 0, find_part_def(container, L::kParts[0].id) ? 1 : 0);
+}
+void hk_zombie_add(void* container, const void* file) {
+    reinterpret_cast<add2_t>(h_zombie_add.original)(container, file);
+    auto* vec = static_cast<const uint8_t*>(container) + 8;
+    if (!g_ready || g_stop || t_adding || !container || g_zombies_json.empty() || find_zombie_def(vec, L::kZombies[0].id)) return;
+    bool ok = load_and_add(zombie_file_ctor, zombie_file_dtor, zombie_file_load, g_zombies_json,
+                           [&](void* f) { reinterpret_cast<add2_t>(h_zombie_add.original)(container, f); });
+    static std::atomic<int> logs{4};
+    if (logs.fetch_sub(1) > 0) log(ok ? 0 : 1, "APOC_ZOMBIES added=%d", ok ? 1 : 0);
+}
+
+// ================================================================== host state (server thread)
+struct Placed {                                     // one of our parts standing in the world
+    const L::PartDef* def = nullptr;
+    std::string key;                                // "v<vehicle id>/c<component id>"
+    int32_t vehicle = 0, component = 0;
+    Vec3 at{};
+    double seen = 0;
+};
+struct Job { int id; int32_t peer_id; int recipe; double done_at; Vec3 at; double yaw; };
+struct Toast { std::string text; double until = 0; };
+struct EngineSeen { std::string key, name; Vec3 at; double seen; };
+
+struct Host {
+    uint8_t* scene = nullptr;
+    bool loaded = false, defs_scanned = false;
+    int32_t seed = 0;
+    L::WorldState world;
+    L::DayClock clock;
+    std::vector<L::Recipe> recipes;
+    std::unordered_map<std::string, const uint8_t*> item_defs, part_defs;   // id -> definition (server container)
+    std::unordered_map<const uint8_t*, std::string> def_ids;               // definition -> id (items and parts)
+    std::unordered_map<const uint8_t*, bool> def_is_part;
+    std::unordered_map<std::string, std::string> names;                    // id -> display name
+    std::unordered_map<std::string, int> recipe_of;                        // output id -> first recipe
+    std::unordered_map<const uint8_t*, double> stock_spawn;                // loot weights as the game loaded them
+    std::vector<Placed> placed;
+    std::vector<EngineSeen> engines;
+    std::map<std::string, std::vector<L::Quality>> pending_quality;        // crafted part id -> grades waiting to be placed
+    std::vector<Job> jobs;
+    int next_job = 1;
+    std::map<int32_t, Toast> toasts;                                       // peer id (-1 host) -> message
+    double last_second = 0, last_save = 0, last_noise = 0;
+    double last_day_now = -1;
+    bool dirty = false;
+    uint64_t rolls = 0;
+    const uint8_t* part_item_def = nullptr;
+    const uint8_t* zombie_basic = nullptr;
+};
+Host T;
+std::mutex g_queue_mutex;
+struct Pending { L::Request req; int32_t peer_id; double posted; };
+std::deque<Pending> g_queue;
+std::mutex g_screen_mutex;
+L::Screen g_host_screen;                            // the host's own screen (render thread reads)
+std::atomic<bool> g_host_open{false};
+std::atomic<uint64_t> g_last_tick{0};
+
+uint64_t roll() { return L::mix(++T.rolls ^ (uint64_t(T.seed) << 20) ^ GetTickCount64()); }
+void toast(int32_t peer_id, const std::string& text) { T.toasts[peer_id] = {text, seconds_now() + 6}; log(0, "APOC_TOAST peer=%d %s", peer_id, text.c_str()); }
+
+std::filesystem::path world_file() { return g_data_dir / L"worlds" / (std::to_wstring(T.seed) + L".txt"); }
+void save_world() {
+    if (!T.loaded) return;
+    T.world.day = T.clock.days;
+    std::error_code ec;
+    std::filesystem::create_directories(world_file().parent_path(), ec);
+    write_text(world_file(), L::save_text(T.world));
+    T.dirty = false;
+}
+
+std::string name_of(const std::string& id) {
+    if (const auto* m = L::material(id)) return m->name;
+    for (const auto& t : L::kTools) if (id == t.id) return t.name;
+    for (const auto& g : L::kGuns) if (id == g.id) return g.name;
+    if (const auto* p = L::part_def(id)) return p->name;
+    if (id == "meat") return "Raw Meat";
+    if (id == "water") return "Water";
+    auto it = T.names.find(id);
+    return it != T.names.end() && !it->second.empty() ? it->second : id;
+}
+
+L::Entry entry_of(const uint8_t* def, bool part) {
+    L::Entry e;
+    if (!anymaker::readable(def, size_t(part ? off::part_category + 16 : off::item_category + 16))) return e;
+    e.part = part;
+    e.id = read_string(def + (part ? off::part_id : off::item_id));
+    e.name = read_string(def + (part ? off::part_name : off::item_name));
+    e.cls = read_string(def + (part ? off::part_class : off::item_class));
+    e.category = read_string(def + (part ? off::part_category : off::item_category));
+    e.tech_tier = rd<int32_t>(def, part ? off::part_tech_tier : off::item_tech_tier);
+    e.spawn_probability = rd<double>(def, part ? off::part_spawn_probability : off::item_spawn_probability);
+    if (part) e.building = rd<bool>(def, off::part_is_building);
+    return e;
+}
+
+// Every definition on the host: names, lookups, the auto recipes and the stock loot weights. Once per world.
+void scan_definitions(uint8_t* scene) {
+    std::vector<L::Entry> stock;
+    auto add = [&](uint8_t* def, bool part) {
+        L::Entry e = entry_of(def, part);
+        if (e.id.empty()) return;
+        (part ? T.part_defs : T.item_defs)[e.id] = def;
+        T.def_ids[def] = e.id;
+        T.def_is_part[def] = part;
+        T.names[e.id] = e.name;
+        T.stock_spawn[def] = e.spawn_probability;
+        stock.push_back(e);
+    };
+    vehicle_reads::for_each_ref(scene + off::server_component_defs, 16384, [&](uint8_t* d) { add(d, true); return true; });
+    vehicle_reads::for_each_ref(scene + off::server_inventory_defs, 16384, [&](uint8_t* d) { add(d, false); return true; });
+    T.recipes = L::all_recipes(stock);
+    for (int i = 0; i < int(T.recipes.size()); ++i) {
+        auto& r = T.recipes[size_t(i)];
+        if (r.name.empty()) r.name = name_of(r.output);
+        T.recipe_of.emplace(r.output, i);
+    }
+    T.part_item_def = find_item_def(scene + off::server_inventory_defs, "vehicle_editor_add_component");
+    T.zombie_basic = find_zombie_def(scene + off::server_zombie_defs, "zombie_basic");
+    int ours = 0;
+    for (const auto& m : L::kMaterials) if (T.item_defs.count(m.id)) ++ours;
+    int parts = 0;
+    for (const auto& p : L::kParts) if (T.part_defs.count(p.id)) ++parts;
+    T.defs_scanned = true;
+    log(ours && parts ? 0 : 2, "APOC_DEFS items=%d parts=%d recipes=%d our_materials=%d/%d our_parts=%d/%d part_item=%d zombie_basic=%d",
+        int(T.item_defs.size()), int(T.part_defs.size()), int(T.recipes.size()), ours, L::kMaterialCount, parts, L::kPartCount,
+        T.part_item_def ? 1 : 0, T.zombie_basic ? 1 : 0);
+}
+
+// Loot weights: overhaul mode scales them (logic::loot_factor), vanilla mode puts the game's own back.
+void apply_loot_weights() {
+    int changed = 0;
+    for (const auto& [def, stock] : T.stock_spawn) {
+        bool part = T.def_is_part[def];
+        L::Entry e = entry_of(def, part);
+        double want = stock * L::loot_factor(e, T.world.overhaul);
+        double* at = reinterpret_cast<double*>(const_cast<uint8_t*>(def) + (part ? off::part_spawn_probability : off::item_spawn_probability));
+        if (*at != want) { *at = want; ++changed; }
+    }
+    log(0, "APOC_LOOT mode=%s weights_changed=%d", T.world.overhaul ? "overhaul" : "vanilla", changed);
+}
+// The game's cold, heat and infection rates (host side): lower max seconds = the bar fills faster.
+void apply_body_rates() {
+    L::BodyProfile b = L::body_profile(T.world.overhaul);
+    const double f[3] = {b.infection, b.cold, b.hot};
+    for (int i = 0; i < 3; ++i) {
+        double* g = g_rate_globals[i];
+        if (!g || !anymaker::readable(g, 8)) continue;
+        if (g_rate_stock[i] <= 0) g_rate_stock[i] = *g;
+        if (g_rate_stock[i] > 0) *g = g_rate_stock[i] * f[i];
+    }
+    log(0, "APOC_BODY infection=%.0f cold=%.0f hot=%.0f (stock %.0f %.0f %.0f)", g_rate_globals[0] ? *g_rate_globals[0] : -1,
+        g_rate_globals[1] ? *g_rate_globals[1] : -1, g_rate_globals[2] ? *g_rate_globals[2] : -1, g_rate_stock[0], g_rate_stock[1], g_rate_stock[2]);
+}
+
+void load_world(uint8_t* scene) {
+    T = Host{};
+    T.scene = scene;
+    T.seed = rd<int32_t>(scene, off::server_world_seed);
+    std::string text = read_text(world_file());
+    T.world = text.empty() ? L::WorldState{} : L::load_text(text);
+    T.clock.days = T.world.day;
+    T.loaded = true;
+    log(0, "APOC_WORLD seed=%d saved=%d known=%d day=%lld mode=%s", T.seed, text.empty() ? 0 : 1, int(T.world.knowledge.known.size()),
+        (long long)T.world.day, T.world.overhaul ? "overhaul" : "vanilla");
+}
+
+// ------------------------------------------------------------------ players, items
+uint8_t* peer_of(uint8_t* scene, int32_t peer_id) {
+    uint8_t* peer = nullptr;
+    if (peer_id < 0) { for (int32_t id = 0; id < 64 && !peer; ++id) peer_by_id(&peer, scene + off::server_peers, &id); }
+    else { int32_t id = peer_id; peer_by_id(&peer, scene + off::server_peers, &id); }
+    return peer && anymaker::readable(peer + off::peer_position, 24) && anymaker::readable(peer + off::peer_actor, 8) ? peer : nullptr;
+}
+Vec3 peer_pos(uint8_t* peer) { return rd<Vec3>(peer, off::peer_position); }
+uint8_t* peer_inventory(uint8_t* peer) {
+    uint8_t* actor = rd<uint8_t*>(peer, off::peer_actor);
+    return actor && anymaker::readable(actor + off::actor_inventory, 248) ? actor + off::actor_inventory : nullptr;
+}
+// The peer whose character this is (the host's own peer gets -1, as its requests do).
+int32_t peer_id_of_actor(uint8_t* scene, uint8_t* actor) {
+    int32_t first = -2;
+    for (int32_t id = 0; id < 64; ++id) {
+        uint8_t* peer = nullptr;
+        int32_t i = id;
+        peer_by_id(&peer, scene + off::server_peers, &i);
+        if (!peer || !anymaker::readable(peer + off::peer_actor, 8)) continue;
+        if (first == -2) first = id;
+        if (rd<uint8_t*>(peer, off::peer_actor) == actor) return id == first ? -1 : id;
+    }
+    return -1;
+}
+int32_t first_peer(uint8_t* scene) {
+    for (int32_t id = 0; id < 64; ++id) { uint8_t* peer = nullptr; int32_t i = id; peer_by_id(&peer, scene + off::server_peers, &i); if (peer) return id; }
+    return -1;
+}
+double dist2(const Vec3& a, const Vec3& b) { double dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z; return dx * dx + dy * dy + dz * dz; }
+
+bool set_count(uint8_t* item, ptrdiff_t property_offset, int32_t value) {
+    uint8_t* property = item + property_offset;
+    void* set = anymaker::typeinfo_of(property).method(kPropertySetSlot);
+    if (!route::executable(set)) return false;
+    reinterpret_cast<property_set_s32_t>(set)(property, &value);
+    return rd<int32_t>(item, property_offset + off::property_value) == value;
+}
+
+struct Carried { uint8_t* item; int32_t id; const uint8_t* def; std::string def_id, cls; int count; bool part; };
+std::vector<Carried> carried(uint8_t* inventory) {
+    std::vector<Carried> out;
+    if (!inventory) return out;
+    anymaker::gc_vector_raw v{};
+    item_vector_ctor(&v);
+    get_items(inventory, &v);
+    if (v.element_size == 8 && v.count >= 0 && v.count <= 4096 && v.capacity >= v.count && (!v.count || anymaker::readable(v.buffer, size_t(v.capacity) * 8)))
+        for (int32_t i = 0; i < v.count; ++i) {
+            uint8_t** slot = v.at<uint8_t*>(i);
+            uint8_t* item = slot ? *slot : nullptr;
+            if (!item || !anymaker::readable(item, off::part_definition + 8)) continue;
+            Carried c{item, rd<int32_t>(item, off::item_world_id), rd<const uint8_t*>(item, off::item_world_definition), {}, {}, 1, false};
+            if (!c.def) continue;
+            if (c.def == T.part_item_def) {
+                const uint8_t* part = rd<const uint8_t*>(item, off::part_definition);
+                auto it = part ? T.def_ids.find(part) : T.def_ids.end();
+                if (it == T.def_ids.end()) continue;
+                c.def_id = it->second; c.part = true; c.cls = "part";
+                c.count = std::max(1, rd<int32_t>(item, off::part_stack_count + off::property_value));
+            } else {
+                auto it = T.def_ids.find(c.def);
+                if (it == T.def_ids.end()) continue;
+                c.def_id = it->second;
+                c.cls = read_string(c.def + off::item_class);
+                if (c.cls == "ammo_box") c.count = std::max(0, rd<int32_t>(item, off::ammo_count + off::property_value));
+            }
+            out.push_back(std::move(c));
+        }
+    item_vector_dtor(&v);
+    return out;
+}
+std::vector<L::Have> haves_of(const std::vector<Carried>& c) {
+    std::vector<L::Have> h;
+    for (const auto& x : c) h.push_back({x.def_id, x.cls, x.count, x.id});
+    return h;
+}
+// Takes the planned amounts out of the carried stacks. False if any step failed (logged).
+bool take_items(uint8_t* inventory, const std::vector<Carried>& have, const std::vector<L::Take>& take) {
+    bool ok = true;
+    for (const auto& t : take) {
+        const Carried* c = nullptr;
+        for (const auto& x : have) if (x.id == t.item_id) c = &x;
+        if (!c) { ok = false; continue; }
+        if (t.count >= c->count) {
+            Ref gone{};
+            int32_t id = c->id;
+            destroy_item(&gone, inventory, &id);
+            if (gone.ptr) ref_dtor(&gone); else ok = false;
+        } else {
+            ok = set_count(c->item, c->part ? off::part_stack_count : off::ammo_count, c->count - t.count) && ok;
+        }
+    }
+    if (!ok) log(1, "APOC_TAKE ok=0 (some stacks did not change)");
+    return ok;
+}
+
+void drop_at(uint8_t* scene, const Vec3& at, const Ref& item) {
+    Mat34 m{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {at.x, at.y, at.z}};
+    Vec3 still{0, 0, 0};
+    uint8_t* floor_item = nullptr;
+    floor_create(&floor_item, scene + off::server_floor_items, scene + off::server_physics, &m, &still, &item);
+}
+// Makes `count` of an item or part and drops them at `at` (stackables in full stacks). Returns how many were made.
+int give(uint8_t* scene, const std::string& id, int count, Vec3 at) {
+    int made = 0;
+    auto pi = T.part_defs.find(id);
+    auto ii = T.item_defs.find(id);
+    for (int guard = 0; made < count && guard < 64; ++guard) {
+        Ref item{};
+        if (pi != T.part_defs.end() && T.part_item_def) {
+            create_item(&item, T.part_item_def, scene);
+            if (!item.ptr) break;
+            int32_t n = count - made;
+            component_set(item.ptr, pi->second, &n);
+            made += n;
+        } else if (ii != T.item_defs.end()) {
+            create_item(&item, ii->second, scene);
+            if (!item.ptr) break;
+            if (read_string(ii->second + off::item_class) == "ammo_box") {
+                const L::Material* m = L::material(id);
+                int32_t n = std::min(count - made, m ? m->stack : 50);
+                set_count(item.ptr, off::ammo_count, n);
+                made += n;
+            } else ++made;
+        } else { log(1, "APOC_GIVE ok=0 id=%s reason=unknown_definition", id.c_str()); break; }
+        drop_at(scene, at, item);
+        at.y += 0.15;
+    }
+    return made;
+}
+Vec3 in_front(uint8_t* peer, double yaw) {
+    Vec3 p = peer_pos(peer);
+    return {p.x + 0.7 * std::sin(yaw), p.y + 0.6, p.z + 0.7 * std::cos(yaw)};
+}
+
+// ------------------------------------------------------------------ zombies
+const uint8_t* zombie_kind(uint8_t* scene, uint64_t r) {
+    // Mostly stock walkers, now and then one of ours.
+    if (L::unit(r) < 0.35) {
+        const auto& z = L::kZombies[L::mix(r) % L::kZombieCount];
+        if (const uint8_t* d = find_zombie_def(scene + off::server_zombie_defs, z.id)) return d;
+    }
+    return T.zombie_basic;
+}
+// Noise pulls zombies: spawns `count` walking toward `at` from 25-45 m away (create_zombie_investigate).
+void noise_spawn(uint8_t* scene, const Vec3& at, int count, const char* why) {
+    if (!create_zombie_investigate && !create_zombie) return;
+    int made = 0;
+    for (int i = 0; i < count; ++i) {
+        uint64_t r = roll();
+        const uint8_t* def = zombie_kind(scene, r);
+        if (!def) break;
+        double a = L::unit(L::mix(r ^ 3)) * 6.2831853, d = 25 + 20 * L::unit(L::mix(r ^ 5));
+        Mat34 m{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {at.x + d * std::sin(a), at.y + 1.0, at.z + d * std::cos(a)}};
+        uint8_t* z = nullptr;
+        if (create_zombie_investigate) create_zombie_investigate(&z, scene + off::server_actors, scene, def, &m, &at);
+        else create_zombie(&z, scene + off::server_actors, scene, def, &m);
+        if (z) ++made;
+    }
+    static int logs = 20;
+    if (logs-- > 0) log(0, "APOC_NOISE why=%s spawned=%d/%d at=(%.0f, %.0f)", why, made, count, at.x, at.z);
+}
+
+// ------------------------------------------------------------------ the world scan (once a second)
+std::string key_of(int32_t vehicle, int32_t component) { return "v" + std::to_string(vehicle) + "/c" + std::to_string(component); }
+Vec3 world_of(const Mat34& v, const Mat34& c) {
+    return {v.t[0] + v.v0[0] * c.t[0] + v.v1[0] * c.t[1] + v.v2[0] * c.t[2], v.t[1] + v.v0[1] * c.t[0] + v.v1[1] * c.t[1] + v.v2[1] * c.t[2],
+            v.t[2] + v.v0[2] * c.t[0] + v.v1[2] * c.t[1] + v.v2[2] * c.t[2]};
+}
+template <class F> void for_each_component(uint8_t* vehicle, F&& f) {
+    vehicle_reads::for_each_ref(vehicle + off::vehicle_grids, 4096, [&](uint8_t* grid) {
+        vehicle_reads::for_each_ref(grid + off::grid_components, 65536, [&](uint8_t* c) {
+            if (anymaker::readable(c, off::component_definition + 8)) f(c);
+            return true;
+        });
+        return true;
+    });
+}
+
+void scan_world(uint8_t* scene, double dt) {
+    std::vector<Vec3> players;
+    for (int32_t id = 0; id < 64; ++id) {
+        uint8_t* peer = nullptr; int32_t i = id;
+        peer_by_id(&peer, scene + off::server_peers, &i);
+        if (peer && anymaker::readable(peer + off::peer_position, 24)) players.push_back(peer_pos(peer));
+    }
+    if (players.empty()) return;
+    std::vector<Placed> placed;
+    std::vector<EngineSeen> engines;
+    double now = seconds_now();
+    vehicle_reads::for_each_ref(scene + off::server_vehicles, 65536, [&](uint8_t* vehicle) {
+        if (!anymaker::readable(vehicle, off::vehicle_transform + 96)) return true;
+        Mat34 vt = rd<Mat34>(vehicle, off::vehicle_transform);
+        Vec3 vp{vt.t[0], vt.t[1], vt.t[2]};
+        bool close = false;
+        for (const auto& p : players) if (dist2(p, vp) < kScanRange * kScanRange) close = true;
+        if (!close) return true;
+        int32_t vid = rd<int32_t>(vehicle, off::vehicle_id);
+        for_each_component(vehicle, [&](uint8_t* c) {
+            const uint8_t* def = rd<const uint8_t*>(c, off::component_definition);
+            auto it = def ? T.def_ids.find(def) : T.def_ids.end();
+            if (it == T.def_ids.end()) return;
+            const std::string& id = it->second;
+            int32_t cid = rd<int32_t>(c, off::component_id);
+            if (id.rfind("apoc_", 0) == 0) {
+                const L::PartDef* pd = L::part_def(id);
+                if (!pd) return;
+                Mat34 ct{};
+                component_transform(&ct, c);
+                placed.push_back({pd, key_of(vid, cid), vid, cid, world_of(vt, ct), now});
+                return;
+            }
+            if (read_string(def + off::part_class) != "engine") return;
+            double rps = rd<double>(c, off::engine_rps), temp = rd<double>(c, off::engine_temperature);
+            std::string key = key_of(vid, cid);
+            Mat34 ct{};
+            component_transform(&ct, c);
+            engines.push_back({key, T.names[id], world_of(vt, ct), now});
+            auto w = T.world.wear.find(key);
+            if (w == T.world.wear.end()) {
+                if (std::fabs(rps) < 1) return;   // only engines that run get a record
+                L::Wear fresh;
+                auto& pend = T.pending_quality[id];
+                bool found = pend.empty();
+                fresh.quality = found ? L::roll_found(L::hash_str(key, uint64_t(T.seed)), false) : pend.back();
+                if (!found) pend.pop_back();
+                fresh.top = L::quality_stats(fresh.quality).top_condition;
+                fresh.condition = L::start_condition(fresh.quality, L::hash_str(key, 7), found);
+                w = T.world.wear.emplace(key, fresh).first;
+                log(0, "APOC_WEAR new=%s part=%s quality=%s condition=%.0f", key.c_str(), id.c_str(), L::quality_name(fresh.quality), fresh.condition);
+            }
+            if (std::fabs(rps) < 1) return;
+            double load = std::min(1.0, std::fabs(rps) / 300.0), heat = std::max(0.0, std::min(1.0, (temp - 100.0) / 30.0));
+            L::wear_tick(w->second, dt, load, heat);
+            T.dirty = true;
+            if (L::unit(roll()) < L::failure_chance(w->second, dt, load)) {
+                // A failure (unproven effect: v0.1 only warns; power loss lands in v0.2).
+                Vec3 at = world_of(vt, ct);
+                int32_t who = -1; double best = 1e18;
+                for (int32_t id2 = 0; id2 < 64; ++id2) {
+                    uint8_t* peer = nullptr; int32_t i = id2;
+                    peer_by_id(&peer, scene + off::server_peers, &i);
+                    if (!peer || !anymaker::readable(peer + off::peer_position, 24)) continue;
+                    double d = dist2(peer_pos(peer), at);
+                    if (d < best) { best = d; who = id2; }
+                }
+                char b[160];
+                std::snprintf(b, sizeof b, "Your %s coughs and stalls for a moment (%.0f%% condition). Get it to a bench.", T.names[id].c_str(), w->second.condition);
+                toast(who == first_peer(scene) ? -1 : who, b);
+            }
+        });
+        return true;
+    });
+    T.placed.swap(placed);
+    T.engines.swap(engines);
+}
+
+// ------------------------------------------------------------------ benches, power, fuel
+const Placed* placed_by(int32_t vehicle, int32_t component) {
+    for (const auto& p : T.placed) if (p.vehicle == vehicle && p.component == component) return &p;
+    return nullptr;
+}
+double fuel_left(const Placed& p) { auto it = T.world.fuel.find(p.key); return it == T.world.fuel.end() ? 0 : it->second; }
+bool powered(const Placed& bench) {
+    L::Power need = L::kBenchPower[int(bench.def->bench)];
+    if (need == L::Power::None) return true;
+    if (need == L::Power::Fuel) return fuel_left(bench) > 0;
+    for (const auto& g : T.placed)
+        if (g.def->kind == L::PartKind::Generator && fuel_left(g) > 0 && dist2(g.at, bench.at) < L::kPowerRange * L::kPowerRange) return true;
+    return false;
+}
+// The benches this player stands at (the Hand is always there). Powered ones only, unless `any`.
+std::vector<const Placed*> benches_near(const Vec3& at, bool any) {
+    std::vector<const Placed*> out;
+    for (const auto& p : T.placed)
+        if (L::is_bench(p.def) && dist2(p.at, at) < L::kBenchRange * L::kBenchRange && (any || powered(p))) out.push_back(&p);
+    return out;
+}
+const Placed* bench_for(const Vec3& at, L::Bench b, bool need_power) {
+    for (const Placed* p : benches_near(at, true)) if (p->def->bench == b && (!need_power || powered(*p))) return p;
+    return nullptr;
+}
+std::string minutes(double s) {
+    char b[32];
+    if (s >= 60) std::snprintf(b, sizeof b, "%.0f min", s / 60); else std::snprintf(b, sizeof b, "%.0f s", s);
+    return b;
+}
+
+void burn_fuel(uint8_t* scene, double dt) {
+    double now = seconds_now();
+    for (const auto& p : T.placed) {
+        auto it = T.world.fuel.find(p.key);
+        if (it == T.world.fuel.end() || it->second <= 0) continue;
+        bool burns = p.def->kind == L::PartKind::Generator;
+        if (!burns && L::is_bench(p.def))   // forges and stoves burn while a job runs at them
+            for (const auto& j : T.jobs) if (dist2(j.at, p.at) < 4 && L::kBenchPower[int(p.def->bench)] == L::Power::Fuel) burns = true;
+        if (!burns) continue;
+        it->second = std::max(0.0, it->second - dt);
+        T.dirty = true;
+        if (p.def->kind == L::PartKind::Generator && now - T.last_noise > 20) {
+            T.last_noise = now;
+            // A running generator is heard: about one walker every few minutes (more for wood, less for diesel).
+            if (L::unit(roll()) < L::generator_noise(p.def->fuel) / 400.0) noise_spawn(scene, p.at, 1, "generator");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the Workshop screen (built for one player)
+std::string inputs_text(const L::Recipe& r, const std::vector<L::Have>& have) {
+    std::string s;
+    for (const auto& in : r.inputs) {
+        if (!s.empty()) s += ", ";
+        s += std::to_string(std::min(in.count, L::count_of(have, in.id))) + "/" + std::to_string(in.count) + " " + name_of(in.id);
+    }
+    return s;
+}
+
+L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open) {
+    L::Screen s;
+    auto t = T.toasts.find(peer_id);
+    if (t != T.toasts.end() && t->second.until > seconds_now()) s.status = t->second.text;
+    Vec3 at = peer_pos(peer);
+    std::vector<const Placed*> near_all = benches_near(at, true);
+    std::string here;
+    for (const Placed* p : near_all) here += (here.empty() ? "" : ", ") + std::string(p->def->name) + (powered(*p) ? "" : " (no power)");
+    for (const auto& p : T.placed)
+        if (!L::is_bench(p.def) && dist2(p.at, at) < 5 * 5) here += (here.empty() ? "" : ", ") + std::string(p.def->name);
+    s.title = here.empty() ? "Workshop (by hand)" : "Workshop: " + here;
+    s.any = !here.empty();
+    if (!open) return s;
+    std::vector<Carried> carry = carried(peer_inventory(peer));
+    std::vector<L::Have> have = haves_of(carry);
+    bool benches[L::kBenchCount]{};
+    benches[int(L::Bench::Hand)] = true;
+    for (const Placed* p : near_all) if (powered(*p)) benches[int(p->def->bench)] = true;
+
+    // Craft: what can be made here, makeable first.
+    L::Tab craft{"Craft", {}};
+    int locked = 0, elsewhere = 0;
+    std::vector<L::Row> can, cant;
+    for (int i = 0; i < int(T.recipes.size()); ++i) {
+        const L::Recipe& r = T.recipes[size_t(i)];
+        if (!T.world.knowledge.knows(r)) { ++locked; continue; }
+        if (!benches[int(r.bench)]) { ++elsewhere; continue; }
+        std::vector<L::Take> take; std::vector<L::Stack> missing;
+        bool ok = L::plan_craft(r, have, take, missing);
+        L::Row row;
+        row.label = r.name + (r.count > 1 ? " x" + std::to_string(r.count) : "");
+        row.detail = inputs_text(r, have) + (r.seconds > 0 ? "  (" + minutes(r.seconds) + ")" : "") + (r.bench != L::Bench::Hand ? "  [" + std::string(L::kBenchNames[int(r.bench)]) + "]" : "");
+        row.button = "Craft"; row.act = L::Act::Craft; row.a = i; row.enabled = ok; row.id = r.output;
+        (ok ? can : cant).push_back(std::move(row));
+    }
+    for (auto& r : can) craft.rows.push_back(std::move(r));
+    for (auto& r : cant) { if (craft.rows.size() >= 240) break; craft.rows.push_back(std::move(r)); }
+    s.tabs.push_back(std::move(craft));
+
+    // Learn: study blueprints, scrap carried things.
+    L::Tab learn{"Learn", {}};
+    int blueprints = L::count_of(have, "apoc_blueprint"), total_bp = 0;
+    for (const auto& r : T.recipes) if (r.blueprint) ++total_bp;
+    learn.rows.push_back({"Study a Blueprint", "The crew knows " + std::to_string(T.world.knowledge.known.size()) + " of " + std::to_string(total_bp) +
+                          " blueprints. You carry " + std::to_string(blueprints) + ".", "Study", L::Act::Study, 0, 0, blueprints > 0, "apoc_blueprint"});
+    bool scrap_bench = !near_all.empty();
+    for (const auto& c : carry) {
+        auto it = T.recipe_of.find(c.def_id);
+        if (it == T.recipe_of.end() || c.def_id == "apoc_blueprint") continue;
+        const L::Recipe& r = T.recipes[size_t(it->second)];
+        if (L::material(c.def_id)) continue;   // materials aren't scrapped
+        learn.rows.push_back({"Scrap " + name_of(c.def_id), scrap_bench ? "About half its materials back" + std::string(r.blueprint && !T.world.knowledge.knows(r) ? ", and a chance to learn it" : "")
+                                                                          : "Needs any bench nearby", "Scrap", L::Act::Scrap, c.id, 0, scrap_bench, c.def_id});
+        if (learn.rows.size() > 80) break;
+    }
+    s.tabs.push_back(std::move(learn));
+
+    // Jobs: timed crafts in progress for this player.
+    L::Tab jobs{"Jobs", {}};
+    for (const auto& j : T.jobs) {
+        if (j.peer_id != peer_id) continue;
+        const L::Recipe& r = T.recipes[size_t(j.recipe)];
+        jobs.rows.push_back({r.name, minutes(std::max(0.0, j.done_at - seconds_now())) + " left (drops at the bench)", "Cancel", L::Act::Cancel, j.id, 0, true, r.output});
+    }
+    if (jobs.rows.empty()) jobs.rows.push_back({"Nothing cooking", "Timed crafts show here while they run.", "", L::Act::None, 0, 0, false, ""});
+    s.tabs.push_back(std::move(jobs));
+
+    // Power and fuel: generators, forges and stoves near you.
+    L::Tab power{"Fuel", {}};
+    for (const auto& p : T.placed) {
+        bool fuels = p.def->kind == L::PartKind::Generator || (L::is_bench(p.def) && L::kBenchPower[int(p.def->bench)] == L::Power::Fuel);
+        if (!fuels || dist2(p.at, at) > 6 * 6) continue;
+        std::string fuel_id;
+        for (const auto& h : have) {
+            double sec = p.def->kind == L::PartKind::Generator ? L::fuel_seconds(h.id, p.def->fuel) : L::bench_fuel_seconds(h.id);
+            if (sec > 0 && h.count > 0) { fuel_id = h.id; break; }
+        }
+        double left = fuel_left(p);
+        power.rows.push_back({std::string(p.def->name), (left > 0 ? minutes(left) + " of fuel left" : std::string("Out of fuel")) +
+                              (fuel_id.empty() ? "  (carry fuel to add it)" : "  (adds 1 " + name_of(fuel_id) + ")"), "Add fuel", L::Act::Fuel, p.vehicle, p.component,
+                              !fuel_id.empty(), fuel_id});
+    }
+    if (power.rows.empty()) power.rows.push_back({"No generator, forge or stove here", "Machine and electronics benches need a running generator within 25 m.", "", L::Act::None, 0, 0, false, ""});
+    s.tabs.push_back(std::move(power));
+
+    // Farm: planters near you.
+    L::Tab farm{"Farm", {}};
+    double day = T.clock.now();
+    for (const auto& p : T.placed) {
+        if (p.def->kind != L::PartKind::Planter || dist2(p.at, at) > 5 * 5) continue;
+        auto it = T.world.plots.find(p.key);
+        const L::Plot* plot = it == T.world.plots.end() ? nullptr : &it->second;
+        if (!plot || plot->crop.empty()) {
+            int ci = 0;
+            for (const auto& c : L::kCrops) {
+                int n = L::count_of(have, c.id);
+                farm.rows.push_back({"Plant " + name_of(c.id), n > 0 ? "Uses 1 " + name_of(c.id) + ". Ready in about " + std::to_string(int(c.days + 0.5)) + " days." : "Carry one to plant it",
+                                     "Plant", L::Act::Plant, p.vehicle, p.component * 16 + ci, n > 0, c.id});
+                ++ci;
+            }
+            continue;
+        }
+        char b[160];
+        std::snprintf(b, sizeof b, "%s%.0f%% grown, water %.1f day(s)", plot->dead ? "Dead. " : "", plot->grown * 100, std::max(0.0, plot->water));
+        bool water = L::count_of(have, "apoc_clean_water") + L::count_of(have, "water") > 0;
+        farm.rows.push_back({name_of(plot->crop) + " bed", b, "Water", L::Act::Water, p.vehicle, p.component, water && !plot->dead, plot->crop});
+        farm.rows.push_back({"Harvest " + name_of(plot->crop), plot->dead ? "Clears the dead crop" : plot->grown >= 1 ? "Ready" : "Not ready yet", plot->dead ? "Clear" : "Harvest",
+                             L::Act::Harvest, p.vehicle, p.component, plot->dead || plot->grown >= 1, plot->crop});
+    }
+    (void)day;
+    if (farm.rows.empty()) farm.rows.push_back({"No planter here", "Place a Planter Bed and stand next to it.", "", L::Act::None, 0, 0, false, ""});
+    s.tabs.push_back(std::move(farm));
+
+    // Repair: engines with wear near you.
+    L::Tab fix{"Repair", {}};
+    bool repair_bench = bench_for(at, L::Bench::MachineShop, true) || bench_for(at, L::Bench::Workbench, true);
+    for (const auto& e : T.engines) {
+        if (dist2(e.at, at) > 8 * 8) continue;
+        auto w = T.world.wear.find(e.key);
+        if (w == T.world.wear.end()) continue;
+        std::vector<L::Stack> cost = L::repair_cost(w->second, true);
+        std::string c;
+        bool ok = !cost.empty() && repair_bench;
+        for (const auto& st : cost) { c += (c.empty() ? "" : ", ") + std::to_string(st.count) + " " + name_of(st.id); if (L::count_of(have, st.id) < st.count) ok = false; }
+        char b[200];
+        std::snprintf(b, sizeof b, "%s, %.0f%% (repairs to %.0f%%). %s%s", L::quality_name(w->second.quality), w->second.condition, w->second.top,
+                      cost.empty() ? "Good as it gets." : ("Costs " + c + ".").c_str(), repair_bench ? "" : " Needs a Workbench or Machine Shop here.");
+        int32_t vid = 0, cid = 0;
+        std::sscanf(e.key.c_str(), "v%d/c%d", &vid, &cid);
+        fix.rows.push_back({e.name, b, "Repair", L::Act::Repair, vid, cid, ok, ""});
+    }
+    if (fix.rows.empty()) fix.rows.push_back({"No worn engines near you", "Engines get a condition once they run. Stand by the vehicle.", "", L::Act::None, 0, 0, false, ""});
+    s.tabs.push_back(std::move(fix));
+
+    // World: settings and facts.
+    L::Tab world{"World", {}};
+    world.rows.push_back({std::string("Loot: ") + (T.world.overhaul ? "Overhaul" : "Vanilla"), T.world.overhaul ? "Fewer finished parts and guns, materials and blueprints in loot, harsher cold and sickness."
+                                                                                                                : "The game's own loot weights and survival rates.",
+                          T.world.overhaul ? "Use vanilla" : "Use overhaul", L::Act::ToggleLoot, 0, 0, peer_id < 0, ""});
+    world.rows.push_back({"Day " + std::to_string(T.clock.days + 1) + ", loot level " + std::to_string(rd<int32_t>(scene, off::server_loot_level)),
+                          std::to_string(locked) + " recipes still need a blueprint, " + std::to_string(elsewhere) + " need a bench that isn't here.", "", L::Act::None, 0, 0, false, ""});
+    s.tabs.push_back(std::move(world));
+    s.footer = std::to_string(T.recipes.size()) + " recipes. Benches work within 4 m. AnyApocalypse " + L::kVersion;
+    return s;
+}
+
+// ------------------------------------------------------------------ doing what a button asked
+void craft(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    if (q.a < 0 || q.a >= int(T.recipes.size())) return;
+    const L::Recipe& r = T.recipes[size_t(q.a)];
+    Vec3 at = peer_pos(peer);
+    if (!T.world.knowledge.knows(r)) { toast(peer_id, "Your crew needs the blueprint for " + r.name + " first."); return; }
+    const Placed* bench = nullptr;
+    if (r.bench != L::Bench::Hand) {
+        bench = bench_for(at, r.bench, true);
+        if (!bench) { toast(peer_id, r.name + " needs a working " + L::kBenchNames[int(r.bench)] + " (with power or fuel) within 4 m."); return; }
+    }
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    std::vector<L::Take> take; std::vector<L::Stack> missing;
+    if (!L::plan_craft(r, haves_of(carry), take, missing)) { toast(peer_id, "Missing " + std::to_string(missing[0].count) + " " + name_of(missing[0].id) + "."); return; }
+    take_items(inventory, carry, take);
+    int& mastery = T.world.knowledge.crafted[r.id];
+    if (r.quality) T.pending_quality[r.output].push_back(L::roll_crafted(roll(), r.bench, mastery));
+    ++mastery;
+    T.dirty = true;
+    std::string grade = r.quality ? std::string(" (") + L::quality_name(T.pending_quality[r.output].back()) + ")" : "";
+    if (r.seconds > 0) {
+        Vec3 drop = bench ? Vec3{bench->at.x, bench->at.y + 1.0, bench->at.z} : in_front(peer, q.yaw);
+        T.jobs.push_back({T.next_job++, peer_id, q.a, seconds_now() + r.seconds, drop, q.yaw});
+        toast(peer_id, "Started " + r.name + grade + ": ready in " + minutes(r.seconds) + ".");
+    } else {
+        int made = give(scene, r.output, r.count, in_front(peer, q.yaw));
+        toast(peer_id, "Made " + std::to_string(made) + " " + r.name + grade + ".");
+    }
+    log(0, "APOC_CRAFT peer=%d recipe=%s count=%d timed=%d mastery=%d", peer_id, r.id.c_str(), r.count, r.seconds > 0 ? 1 : 0, mastery);
+}
+
+void study(uint8_t* scene, uint8_t* peer, int32_t peer_id) {
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    L::Recipe bp; bp.inputs = {{"apoc_blueprint", 1}};
+    std::vector<L::Take> take; std::vector<L::Stack> missing;
+    if (!L::plan_craft(bp, haves_of(carry), take, missing)) { toast(peer_id, "You carry no Blueprint."); return; }
+    int pick = L::study_pick(T.recipes, T.world.knowledge, rd<int32_t>(scene, off::server_loot_level), roll());
+    if (pick < 0) { toast(peer_id, "Your crew already knows every blueprint."); return; }
+    take_items(inventory, carry, take);
+    T.world.knowledge.known.insert(T.recipes[size_t(pick)].id);
+    T.dirty = true;
+    toast(peer_id, "The crew learned: " + T.recipes[size_t(pick)].name + " (" + L::kBenchNames[int(T.recipes[size_t(pick)].bench)] + ").");
+    log(0, "APOC_STUDY peer=%d learned=%s", peer_id, T.recipes[size_t(pick)].id.c_str());
+}
+
+void scrap(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    if (benches_near(peer_pos(peer), true).empty()) { toast(peer_id, "Scrapping needs a bench nearby."); return; }
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    const Carried* c = nullptr;
+    for (const auto& x : carry) if (x.id == q.a) c = &x;
+    if (!c) return;
+    auto it = T.recipe_of.find(c->def_id);
+    if (it == T.recipe_of.end()) return;
+    const L::Recipe& r = T.recipes[size_t(it->second)];
+    std::string name = name_of(c->def_id);
+    take_items(inventory, carry, {{c->id, 1}});
+    std::string got;
+    for (const auto& st : L::scrap_yield(r, roll())) { give(scene, st.id, st.count, in_front(peer, q.yaw)); got += (got.empty() ? "" : ", ") + std::to_string(st.count) + " " + name_of(st.id); }
+    if (r.blueprint && !T.world.knowledge.knows(r) && L::unit(roll()) < L::kScrapLearnChance) {
+        T.world.knowledge.known.insert(r.id);
+        got += ". The crew worked out how to make it!";
+    }
+    T.dirty = true;
+    toast(peer_id, "Scrapped " + name + ": " + got);
+}
+
+void fuel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    (void)scene;
+    const Placed* p = placed_by(q.a, q.b);
+    if (!p || dist2(p->at, peer_pos(peer)) > 6.5 * 6.5) return;
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    for (const auto& c : carry) {
+        double sec = p->def->kind == L::PartKind::Generator ? L::fuel_seconds(c.def_id, p->def->fuel) : L::bench_fuel_seconds(c.def_id);
+        if (sec <= 0 || c.count <= 0) continue;
+        take_items(inventory, carry, {{c.id, 1}});
+        T.world.fuel[p->key] += sec;
+        T.dirty = true;
+        toast(peer_id, std::string(p->def->name) + ": " + minutes(T.world.fuel[p->key]) + " of fuel.");
+        return;
+    }
+    toast(peer_id, "Nothing you carry burns in the " + std::string(p->def->name) + ".");
+}
+
+
+const Carried* carried_water(const std::vector<Carried>& carry) {
+    for (const auto& c : carry) if (c.def_id == "apoc_clean_water" && c.count > 0) return &c;
+    for (const auto& c : carry) if (L::input_matches("water", c.def_id, c.cls) && c.count > 0) return &c;
+    return nullptr;
+}
+
+void plant(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    (void)scene;
+    int32_t component = q.b / 16, ci = q.b % 16;
+    const Placed* p = placed_by(q.a, component);
+    if (!p || p->def->kind != L::PartKind::Planter || ci < 0 || ci >= int(sizeof(L::kCrops) / sizeof(L::kCrops[0]))) return;
+    if (dist2(p->at, peer_pos(peer)) > 5.5 * 5.5) return;
+    L::Plot& plot = T.world.plots[p->key];
+    if (!plot.crop.empty()) { toast(peer_id, "This bed already has a crop."); return; }
+    const char* crop = L::kCrops[ci].id;
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    L::Recipe seed; seed.inputs = {{crop, 1}};
+    std::vector<L::Take> take; std::vector<L::Stack> missing;
+    if (!L::plan_craft(seed, haves_of(carry), take, missing)) { toast(peer_id, "You need a " + name_of(crop) + " to plant."); return; }
+    take_items(inventory, carry, take);
+    plot = L::Plot{};
+    plot.crop = crop; plot.planted_day = T.clock.now(); plot.water = 1;
+    T.dirty = true;
+    toast(peer_id, "Planted " + name_of(crop) + ". Keep it watered.");
+}
+
+void water(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    (void)scene;
+    const Placed* p = placed_by(q.a, q.b);
+    if (!p) return;
+    auto it = T.world.plots.find(p->key);
+    if (it == T.world.plots.end() || it->second.crop.empty()) return;
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    const Carried* w = carried_water(carry);
+    if (!w) { toast(peer_id, "You need Clean Water or a drink of water."); return; }
+    take_items(inventory, carry, {{w->id, 1}});
+    it->second.water = std::min(3.0, it->second.water + 1.5);
+    T.dirty = true;
+    toast(peer_id, "Watered the " + name_of(it->second.crop) + ".");
+}
+
+void harvest(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    const Placed* p = placed_by(q.a, q.b);
+    if (!p) return;
+    auto it = T.world.plots.find(p->key);
+    if (it == T.world.plots.end() || it->second.crop.empty()) return;
+    int n = L::harvest(it->second);
+    std::string crop = it->second.crop;
+    if (n <= 0 && !it->second.dead) { toast(peer_id, "Not ready yet."); return; }
+    it->second = L::Plot{};
+    T.dirty = true;
+    if (n > 0) { give(scene, crop, n, in_front(peer, q.yaw)); toast(peer_id, "Harvested " + std::to_string(n) + " " + name_of(crop) + "."); }
+    else toast(peer_id, "Cleared the dead crop.");
+}
+
+void repair_engine(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    (void)scene;
+    Vec3 at = peer_pos(peer);
+    if (!bench_for(at, L::Bench::MachineShop, true) && !bench_for(at, L::Bench::Workbench, true)) { toast(peer_id, "Repairs need a Workbench or a powered Machine Shop here."); return; }
+    auto w = T.world.wear.find(key_of(q.a, q.b));
+    if (w == T.world.wear.end()) return;
+    std::vector<L::Stack> cost = L::repair_cost(w->second, true);
+    if (cost.empty()) return;
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    L::Recipe r; r.inputs = cost;
+    std::vector<L::Take> take; std::vector<L::Stack> missing;
+    if (!L::plan_craft(r, haves_of(carry), take, missing)) { toast(peer_id, "Missing " + std::to_string(missing[0].count) + " " + name_of(missing[0].id) + "."); return; }
+    take_items(inventory, carry, take);
+    L::repair(w->second);
+    T.dirty = true;
+    char b[120];
+    std::snprintf(b, sizeof b, "Repaired to %.0f%%. Next time it only goes to %.0f%%.", w->second.condition, w->second.top);
+    toast(peer_id, b);
+}
+
+void toggle_loot(int32_t peer_id) {
+    if (peer_id >= 0) { toast(peer_id, "Only the host can change the loot mode."); return; }
+    T.world.overhaul = !T.world.overhaul;
+    apply_loot_weights();
+    apply_body_rates();
+    T.dirty = true;
+    toast(peer_id, T.world.overhaul ? "Overhaul loot on (new loot spawns use it)." : "Vanilla loot on (new loot spawns use it).");
+}
+
+void cancel(int32_t peer_id, const L::Request& q) {
+    for (auto it = T.jobs.begin(); it != T.jobs.end(); ++it) {
+        if (it->id != q.a || it->peer_id != peer_id) continue;
+        // Half the materials come back.
+        const L::Recipe& r = T.recipes[size_t(it->recipe)];
+        for (const auto& in : r.inputs) if (in.id != "meat" && in.id != "water" && in.count / 2 > 0) give(T.scene, in.id, in.count / 2, it->at);
+        T.jobs.erase(it);
+        toast(peer_id, "Cancelled " + r.name + ". Half the materials dropped at the bench.");
+        return;
+    }
+}
+
+void run_request(uint8_t* scene, int32_t peer_id, const L::Request& q) {
+    uint8_t* peer = peer_of(scene, peer_id);
+    if (!peer || !peer_inventory(peer)) return;
+    switch (q.act) {
+        case L::Act::Craft: craft(scene, peer, peer_id, q); break;
+        case L::Act::Study: study(scene, peer, peer_id); break;
+        case L::Act::Scrap: scrap(scene, peer, peer_id, q); break;
+        case L::Act::Fuel: fuel(scene, peer, peer_id, q); break;
+        case L::Act::Plant: plant(scene, peer, peer_id, q); break;
+        case L::Act::Water: water(scene, peer, peer_id, q); break;
+        case L::Act::Harvest: harvest(scene, peer, peer_id, q); break;
+        case L::Act::Repair: repair_engine(scene, peer, peer_id, q); break;
+        case L::Act::ToggleLoot: toggle_loot(peer_id); break;
+        case L::Act::Cancel: cancel(peer_id, q); break;
+        default: break;
+    }
+}
+
+void finish_jobs(uint8_t* scene) {
+    double now = seconds_now();
+    for (size_t i = 0; i < T.jobs.size();) {
+        Job& j = T.jobs[i];
+        if (j.done_at > now) { ++i; continue; }
+        const L::Recipe& r = T.recipes[size_t(j.recipe)];
+        int made = give(scene, r.output, r.count, j.at);
+        toast(j.peer_id, r.name + " is ready (" + std::to_string(made) + ").");
+        T.jobs.erase(T.jobs.begin() + ptrdiff_t(i));
+    }
+}
+
+// ================================================================== gathering and salvage (melee hook, host)
+std::vector<Carried> no_carry;
+void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
+    if (!anymaker::readable(self, off::item_world_definition + 8) || !anymaker::readable(actor, 400)) return;
+    const uint8_t* def = rd<const uint8_t*>(self, off::item_world_definition);
+    auto it = def ? T.def_ids.find(def) : T.def_ids.end();
+    if (it == T.def_ids.end()) return;
+    L::Tool tool = L::tool_of(it->second);
+    if (tool == L::Tool::None) return;
+    Mat34 v{};
+    view_transform(&v, actor);
+    double len = std::sqrt(v.v2[0] * v.v2[0] + v.v2[1] * v.v2[1] + v.v2[2] * v.v2[2]);
+    if (!(len > 0.5 && len < 2)) return;
+    Ray ray{{v.t[0], v.t[1], v.t[2]}, {v.v2[0] / len, v.v2[1] / len, v.v2[2] / len}};
+    double reach = kReach;
+    anymaker::gc_vector_raw hits{};
+    hit_vector_ctor(&hits);
+    bool any = false;
+    raycast(&any, scene + off::server_physics, &ray, &reach, &hits);
+    double best = 1e9; Vec3 at{}; uint32_t group = 0;
+    if (any && hits.element_size == 72 && hits.count > 0 && hits.count < 256 && anymaker::readable(hits.buffer, size_t(hits.capacity) * 72))
+        for (int32_t i = 0; i < hits.count; ++i) {
+            const uint8_t* h = reinterpret_cast<const uint8_t*>(hits.at<RaycastHit>(i));
+            if (!h) continue;
+            int32_t g = 0;
+            get_group(&g, h);
+            double d = rd<double>(h, 16);
+            if ((uint32_t(g) & (1u << 2)) || d < 0.05 || d >= best) continue;   // skip characters (the swinger)
+            best = d; group = uint32_t(g); at = rd<Vec3>(h, 24);
+        }
+    int32_t hit_count = hits.count;
+    hit_vector_dtor(&hits);
+    static int logs = 12;
+    if (logs-- > 0)
+        log(0, "APOC_SWING tool=%s view=(%.2f, %.2f, %.2f) from=(%.1f, %.1f, %.1f) hits=%d nearest=%.2f group=0x%x", L::tool_name(tool), ray.normal[0], ray.normal[1],
+            ray.normal[2], v.t[0], v.t[1], v.t[2], int(hit_count), best < 1e9 ? best : -1.0, group);
+    if (best >= 1e9) return;
+    int32_t peer_id = peer_id_of_actor(scene, actor);
+    Vec3 drop{at.x - ray.normal[0] * 0.4, at.y + 0.3, at.z - ray.normal[2] * 0.4};
+    int64_t today = T.clock.days;
+    if (group & kGroupTree) {
+        int power = L::chop_power(tool);
+        if (!power) return;
+        uint64_t key = L::tree_key(T.seed, at.x, at.z);
+        L::TreeState& t = T.world.trees[key];
+        t.key = key;
+        if (t.felled_day > 0 && today < t.felled_day + L::kTreeRegrowDays) { toast(peer_id, "This tree is cut down (it grows back in a few days)."); return; }
+        if (t.felled_day > 0) { t.chops = 0; t.felled_day = 0; }
+        L::TreeYield y = L::tree_size(key);
+        t.chops += power;
+        T.dirty = true;
+        if (t.chops >= y.chops) {
+            t.felled_day = std::max<int64_t>(1, today);
+            std::string got;
+            for (const auto& st : y.felled) { give(scene, st.id, st.count, drop); got += (got.empty() ? "" : ", ") + std::to_string(st.count) + " " + name_of(st.id); }
+            toast(peer_id, "Timber! " + got + ".");
+        } else if (t.chops == power) toast(peer_id, "Chopping (" + std::to_string(y.chops) + " chops for this one).");
+        return;
+    }
+    if (group & kGroupTerrain) {
+        L::Deposit d = L::deposit_at(T.seed, at.x, at.z);
+        auto got = L::mine_swing(tool, d, roll());
+        for (const auto& st : got) give(scene, st.id, st.count, drop);
+        if (d.quarry && d.ore != L::Ore::None) {
+            std::string q = std::to_string(d.cell_x) + "," + std::to_string(d.cell_z);
+            if (!T.world.quarries_guarded.count(q)) {
+                T.world.quarries_guarded.insert(q);
+                T.dirty = true;
+                toast(peer_id, std::string("A rich ") + L::kOreNames[int(d.ore)] + " quarry... and something heard you.");
+                noise_spawn(scene, at, 6, "quarry");
+            }
+        } else if (!got.empty() && d.ore != L::Ore::None && L::unit(roll()) < 0.05) {
+            toast(peer_id, std::string("There's ") + L::kOreNames[int(d.ore)] + " here.");
+        }
+        return;
+    }
+    if (group & kGroupVehicle) {
+        if (tool != L::Tool::Wrench && tool != L::Tool::Grinder && tool != L::Tool::Torch && tool != L::Tool::PryBar) return;
+        // The vehicle hit: the nearest one whose parts are near the hit.
+        uint8_t* hit_vehicle = nullptr; double nearest = 12 * 12;
+        vehicle_reads::for_each_ref(scene + off::server_vehicles, 65536, [&](uint8_t* vehicle) {
+            if (!anymaker::readable(vehicle, off::vehicle_transform + 96)) return true;
+            Mat34 vt = rd<Mat34>(vehicle, off::vehicle_transform);
+            double d = dist2({vt.t[0], vt.t[1], vt.t[2]}, at);
+            if (d < nearest) { nearest = d; hit_vehicle = vehicle; }
+            return true;
+        });
+        if (!hit_vehicle) return;
+        int32_t vid = rd<int32_t>(hit_vehicle, off::vehicle_id);
+        std::vector<const uint8_t*> defs;
+        bool ours = false;
+        for_each_component(hit_vehicle, [&](uint8_t* c) {
+            const uint8_t* cd = rd<const uint8_t*>(c, off::component_definition);
+            auto di = cd ? T.def_ids.find(cd) : T.def_ids.end();
+            if (di == T.def_ids.end()) return;
+            if (di->second.rfind("apoc_", 0) == 0) ours = true;
+            defs.push_back(cd);
+        });
+        if (ours) { toast(peer_id, "That's part of a base (it has AnyApocalypse pieces on it). Salvage leaves it alone."); return; }
+        std::string vkey = "v" + std::to_string(vid);
+        int budget = L::salvage_budget(int(defs.size()));
+        int& used = T.world.salvage_used[vkey];
+        L::SalvageHit s = L::salvage_swing(tool, roll(), budget - used);
+        if (budget - used <= 0) { toast(peer_id, "Stripped bare. Nothing left worth taking."); return; }
+        used += s.cost;
+        T.dirty = true;
+        for (const auto& st : s.got) give(scene, st.id, st.count, drop);
+        if (s.part_back && !defs.empty() && T.part_item_def) {
+            const uint8_t* pd = defs[size_t(roll() % defs.size())];
+            std::string pid = T.def_ids[pd];
+            if (pid != "vehicle_editor_add_component" && !T.def_is_part.empty()) {
+                T.pending_quality[pid].push_back(L::roll_found(roll(), false));
+                give(scene, pid, 1, drop);
+                toast(peer_id, "Pulled a " + name_of(pid) + " loose (well used).");
+            }
+        }
+        if (s.noise > 0 && L::unit(roll()) < s.noise / 300.0) noise_spawn(scene, at, s.noise > 30 ? 2 : 1, "salvage");
+        if (used >= budget) toast(peer_id, "That's the last of it: this wreck is stripped.");
+    }
+}
+
+void hk_melee(uint8_t* self, uint8_t* server, uint8_t* scene, uint8_t* actor, const int32_t* arg, bool* out) {
+    reinterpret_cast<melee_t>(h_melee.original)(self, server, scene, actor, arg, out);
+    if (!g_ready || g_stop || !T.loaded || !T.defs_scanned || scene != T.scene || !actor || !self || !raycast || !get_group || !view_transform) return;
+    APOC_TRY { gather(self, scene, actor); } APOC_EXCEPT { log(2, "APOC_SWING ok=0 reason=native_exception"); }
+}
+
+// Found material stacks are small (Nate: grindy, hauled). The ammo box fill would be the stack size.
+void hk_ammo_init(uint8_t* item) {
+    reinterpret_cast<ammo_box_init_t>(h_ammo_init.original)(item);
+    if (!g_ready || g_stop || !item || !anymaker::readable(item, off::ammo_count + 32)) return;
+    const uint8_t* def = rd<const uint8_t*>(item, off::item_world_definition);
+    if (!def || !anymaker::readable(def, 64)) return;
+    std::string id = read_string(def + off::item_id);
+    if (id.rfind("apoc_", 0) != 0) return;
+    const L::Material* m = L::material(id);
+    if (!m) return;
+    int32_t n = 1 + int32_t(L::mix(uintptr_t(item) ^ GetTickCount64()) % uint64_t(std::max(1, m->stack / 4)));
+    set_count(item, off::ammo_count, n);
+}
+
+// Bunker rooms: extra loot on top of the game's (bunker-only materials and blueprints), about 1 in 15 a vault.
+void hk_loot(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* level) {
+    reinterpret_cast<generate_loot_t>(h_loot.original)(tile, scene, at, level);
+    if (!g_ready || g_stop || !T.loaded || !T.defs_scanned || scene != T.scene || !at || !T.world.overhaul) return;
+    APOC_TRY {
+        uint64_t r = roll();
+        int depth = level ? std::max(0, *level) : 0;
+        bool vault = L::unit(L::mix(r ^ 11)) < 1.0 / 15;
+        Vec3 p{at->t[0], at->t[1] + 0.6, at->t[2]};
+        int n = 0;
+        for (const auto& st : L::bunker_bonus(r, depth, vault)) n += give(scene, st.id, st.count, p);
+        static int logs = 10;
+        if (logs-- > 0 && n) log(0, "APOC_BUNKER depth=%d vault=%d items=%d at=(%.0f, %.0f, %.0f)", depth, vault ? 1 : 0, n, p.x, p.y, p.z);
+    } APOC_EXCEPT { log(2, "APOC_BUNKER ok=0 reason=native_exception"); }
+}
+
+// ================================================================== co-op (host side)
+steam_messages::Line g_line;
+std::mutex g_net_mutex;
+struct RosterEntry { int32_t peer_id; uint64_t steam; };
+std::vector<RosterEntry> remote_players() {
+    static AnySessionPlayersV1 buffer;   // about 21 KB
+    std::vector<RosterEntry> out;
+    buffer = AnySessionPlayersV1{};
+    uint32_t flags = 0;
+    if (!host.copy_players || !host.copy_players(&buffer, &flags)) return out;
+    for (uint32_t i = 0; i < buffer.count && i < ANYAPI_PLAYERS_CAPACITY; ++i) {
+        const auto& p = buffer.players[i];
+        if ((p.valid_fields & PLAYER_LOCAL) || !(p.valid_fields & PLAYER_STEAM_ID)) continue;
+        char id[33]{};
+        std::memcpy(id, p.steam_id, std::min(sizeof id - 1, sizeof p.steam_id));
+        uint64_t steam = std::strtoull(id, nullptr, 10);
+        if (steam) out.push_back({p.peer_id, steam});
+    }
+    return out;
+}
+struct Joiner { uint64_t steam = 0; int32_t peer_id = -1; bool open = false; double last = 0, sent = 0; int asked = 0; double window = 0; };
+std::vector<Joiner> g_joiners;
+
+void net_host_tick(uint8_t* scene) {
+    double now = seconds_now();
+    static std::vector<RosterEntry> roster;
+    static double roster_at = 0;
+    if (now - roster_at >= 0.5) { roster_at = now; roster = remote_players(); }
+    if (roster.empty()) { g_joiners.clear(); return; }
+    static std::vector<uint8_t> in(L::kMaxMessage);
+    std::vector<std::pair<int32_t, L::Request>> asked;
+    {
+        std::lock_guard lock(g_net_mutex);
+        if (!g_line.ready(L::kChannel)) return;
+        for (int i = 0; i < 32; ++i) {
+            uint32_t size = 0; uint64_t sender = 0;
+            int got = g_line.receive(in.data(), uint32_t(in.size()), size, sender);
+            if (got <= 0) break;
+            const RosterEntry* from = nullptr;
+            for (const auto& r : roster) if (sender && r.steam == sender) from = &r;
+            L::Request q;
+            if (!from || size > in.size() || !L::decode_request(std::string(reinterpret_cast<char*>(in.data()), size), q)) continue;
+            Joiner* j = nullptr;
+            for (auto& x : g_joiners) if (x.steam == sender) j = &x;
+            if (!j) { g_joiners.push_back({}); j = &g_joiners.back(); j->steam = sender; log(0, "APOC_COOP joiner peer=%d", from->peer_id); }
+            if (now - j->window > 1) { j->window = now; j->asked = 0; }
+            if (++j->asked > 12) continue;   // a flood: drop it
+            j->peer_id = from->peer_id; j->open = q.open; j->last = now;
+            if (q.act != L::Act::None) { asked.push_back({from->peer_id, q}); j->sent = 0; }
+        }
+    }
+    std::erase_if(g_joiners, [&](const Joiner& j) { return now - j.last > 5; });
+    for (const auto& [peer_id, q] : asked) { log(0, "APOC_COOP act=%d peer=%d a=%d b=%d", int(q.act), peer_id, q.a, q.b); run_request(scene, peer_id, q); }
+    for (auto& j : g_joiners) {
+        if (now - j.sent < (j.open ? 0.5 : 1.0)) continue;
+        uint8_t* peer = peer_of(scene, j.peer_id);
+        if (!peer) continue;
+        std::string bytes = L::encode_screen(build_screen(scene, peer, j.peer_id, j.open));
+        j.sent = now;
+        if (bytes.size() > L::kMaxMessage) continue;
+        std::lock_guard lock(g_net_mutex);
+        g_line.send(j.steam, bytes.data(), uint32_t(bytes.size()));
+    }
+}
+
+// ================================================================== the server tick (host)
+void host_tick(uint8_t* scene) {
+    if (scene != T.scene || !T.loaded) { if (T.loaded && T.dirty) save_world(); load_world(scene); }
+    if (!T.defs_scanned) {
+        scan_definitions(scene);
+        apply_loot_weights();
+        apply_body_rates();
+        T.last_second = seconds_now();
+    }
+    double now = seconds_now();
+    std::deque<Pending> work;
+    { std::lock_guard lock(g_queue_mutex); work.swap(g_queue); }
+    for (const auto& w : work) if (now - w.posted < 3) run_request(scene, w.peer_id, w.req);
+    if (now - T.last_second >= 1.0) {
+        double dt = std::min(5.0, now - T.last_second);
+        T.last_second = now;
+        AnyWorldTimeSnapshotV1 time;
+        if (world_time && world_time->copy(&time)) T.clock.step(time.cycle_factor);
+        double day_now = T.clock.now();
+        if (T.last_day_now >= 0 && day_now > T.last_day_now) {
+            double days = day_now - T.last_day_now;
+            for (auto& [key, plot] : T.world.plots) L::plot_tick(plot, days, false);
+            T.dirty = true;
+        }
+        T.last_day_now = day_now;
+        scan_world(scene, dt);
+        burn_fuel(scene, dt);
+        finish_jobs(scene);
+        if (T.dirty && now - T.last_save > 30) { T.last_save = now; save_world(); }
+    }
+    static double built = 0;
+    if (now - built >= (g_host_open ? 0.25 : 1.0)) {
+        built = now;
+        if (uint8_t* peer = peer_of(scene, -1)) {
+            L::Screen s = build_screen(scene, peer, -1, g_host_open);
+            std::lock_guard lock(g_screen_mutex);
+            g_host_screen = std::move(s);
+        }
+    }
+    net_host_tick(scene);
+}
+void run_host_tick(uint8_t* scene) {
+    APOC_TRY { host_tick(scene); } APOC_EXCEPT { log(2, "APOC_TICK ok=0 reason=native_exception"); }
+}
+void hk_tick(uint8_t* scene, uint8_t* server) {
+    reinterpret_cast<tick_t>(h_tick.original)(scene, server);
+    if (scene && g_ready && !g_stop && survival_mode()) { g_last_tick = GetTickCount64(); run_host_tick(scene); }
+}
+
+// ================================================================== the Workshop screen (render and input threads)
+std::mutex g_ui_mutex;
+bool g_open = false;
+int g_tab = 0, g_cursor = 0, g_first = 0;
+float g_mouse_x = 0, g_mouse_y = 0, g_frame_w = 1920, g_frame_h = 1080;
+enum class Hit { tab, row, button, close };
+struct Area { float x, y, w, h; Hit kind; int index; bool contains(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; } };
+std::vector<Area> g_areas;
+L::Screen g_remote;
+double g_remote_at = 0;
+uint64_t g_host_steam = 0;
+float g_yaw = 0;
+std::string g_last_status;
+double g_status_until = 0;
+
+bool hosting() { return GetTickCount64() - g_last_tick < 2000; }
+bool remote_fresh() { return g_remote_at > 0 && seconds_now() - g_remote_at < 3; }
+L::Screen screen_now() {
+    if (hosting()) { std::lock_guard lock(g_screen_mutex); return g_host_screen; }
+    if (remote_fresh()) return g_remote;
+    return L::Screen{};
+}
+
+void joiner_send(const L::Request& r) {
+    std::string bytes = L::encode_request(r);
+    std::lock_guard lock(g_net_mutex);
+    if (g_host_steam && g_line.ready(L::kChannel)) g_line.send(g_host_steam, bytes.data(), uint32_t(bytes.size()));
+}
+void net_joiner_tick() {
+    double now = seconds_now();
+    static double roster_at = 0, polled = 0;
+    if (now - roster_at >= 0.5) {
+        roster_at = now;
+        uint64_t best = 0; int32_t lowest = INT32_MAX;
+        for (const auto& r : remote_players()) if (r.peer_id < lowest) { lowest = r.peer_id; best = r.steam; }
+        if (best != g_host_steam) { g_host_steam = best; g_remote_at = 0; log(0, "APOC_COOP host_found=%d", best ? 1 : 0); }
+    }
+    if (!g_host_steam) return;
+    if (now - polled >= 0.5) { polled = now; L::Request poll; poll.open = g_open; joiner_send(poll); }
+    static std::vector<uint8_t> buffer(L::kMaxMessage);
+    std::lock_guard lock(g_net_mutex);
+    for (int i = 0; i < 8; ++i) {
+        uint32_t size = 0; uint64_t sender = 0;
+        int got = g_line.receive(buffer.data(), uint32_t(buffer.size()), size, sender);
+        if (got <= 0) break;
+        L::Screen s;
+        if (sender != g_host_steam || size > buffer.size() || !L::decode_screen(std::string(reinterpret_cast<char*>(buffer.data()), size), s)) continue;
+        if (!g_remote_at) log(0, "APOC_COOP host_screen=1 bytes=%u", size);
+        g_remote = std::move(s);
+        g_remote_at = now;
+    }
+}
+
+void post(const L::Row& r) {
+    if (!r.enabled || r.act == L::Act::None) return;
+    L::Request q; q.act = r.act; q.a = r.a; q.b = r.b; q.open = true; q.yaw = g_yaw;
+    if (!hosting()) { joiner_send(q); return; }
+    std::lock_guard lock(g_queue_mutex);
+    if (g_queue.size() < 8) g_queue.push_back({q, -1, seconds_now()});
+}
+
+void close_screen() { g_open = false; g_host_open = false; g_areas.clear(); host.capture_input(0); }
+void mouse_to_frame(int32_t cx, int32_t cy) {
+    RECT r{}; HWND window = GetForegroundWindow(); DWORD pid = 0;
+    if (window) GetWindowThreadProcessId(window, &pid);
+    if (pid == GetCurrentProcessId() && GetClientRect(window, &r) && r.right > 0 && r.bottom > 0) {
+        g_mouse_x = float(cx) * g_frame_w / float(r.right); g_mouse_y = float(cy) * g_frame_h / float(r.bottom);
+    } else { g_mouse_x = float(cx); g_mouse_y = float(cy); }
+}
+void centre_pointer() {
+    RECT r{}; POINT p{}; HWND window = GetForegroundWindow(); DWORD pid = 0;
+    if (window) GetWindowThreadProcessId(window, &pid);
+    if (pid == GetCurrentProcessId() && GetClientRect(window, &r)) { p.x = r.right / 2; p.y = r.bottom / 2; if (ClientToScreen(window, &p)) SetCursorPos(p.x, p.y); }
+    g_mouse_x = g_frame_w / 2; g_mouse_y = g_frame_h / 2;
+}
+void box(float x, float y, float w, float h, uint32_t color, float radius = 0) {
+    AnyGpuCommandV1 c; c.kind = ANY_GPU_ROUND_RECT; c.rect[0] = x; c.rect[1] = y; c.rect[2] = w; c.rect[3] = h; c.color = color; c.radius = radius;
+    gpu->emit(&c);
+}
+void text(float x, float y, float w, float h, const std::wstring& s, float size, uint32_t color, uint32_t flags = ANY_GPU_NOWRAP | ANY_GPU_VCENTER) {
+    if (s.empty()) return;
+    AnyGpuCommandV1 c; c.kind = ANY_GPU_TEXT; c.rect[0] = x; c.rect[1] = y; c.rect[2] = w; c.rect[3] = h; c.font_size = size; c.color = color; c.flags = flags;
+    c.text = s.c_str(); c.text_length = uint32_t(s.size());
+    gpu->emit(&c);
+}
+std::wstring key_name() {
+    char name[32]{};
+    if (controls && workshop_action && controls->key_name && controls->key_name(workshop_action, name, sizeof name) && name[0]) return wide(name);
+    return L"K";
+}
+const std::vector<L::Row>* rows_of(const L::Screen& s) { return g_tab >= 0 && g_tab < int(s.tabs.size()) ? &s.tabs[size_t(g_tab)].rows : nullptr; }
+
+void draw_screen(const AnyFrameV1* f, const L::Screen& s) {
+    float w = std::min(820.f, float(f->width) - 32), h = std::min(660.f, float(f->height) - 32);
+    float x = (float(f->width) - w) / 2, y = (float(f->height) - h) / 2;
+    g_areas.clear();
+    box(x, y, w, h, 0xf0161a1d, 8);
+    float cx = x + w - 44, cy = y + 14;
+    box(cx, cy, 30, 30, Area{cx, cy, 30, 30, Hit::close, 0}.contains(g_mouse_x, g_mouse_y) ? 0xffa54040 : 0xff2a2e35, 5);
+    text(cx, cy, 30, 30, L"X", 15, 0xfff5f7fa, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER | ANY_GPU_BOLD);
+    g_areas.push_back({cx, cy, 30, 30, Hit::close, 0});
+    text(x + 20, y + 14, w - 80, 30, wide(s.title.empty() ? "Workshop" : s.title), 20, 0xffe8c66a, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_BOLD);
+    g_tab = s.tabs.empty() ? 0 : std::clamp(g_tab, 0, int(s.tabs.size()) - 1);
+    float tw = std::min(110.f, (w - 40) / float(std::max<size_t>(1, s.tabs.size())) - 6);
+    for (int i = 0; i < int(s.tabs.size()); ++i) {
+        float tx = x + 20 + float(i) * (tw + 6);
+        bool hover = Area{tx, y + 56, tw, 30, Hit::tab, i}.contains(g_mouse_x, g_mouse_y);
+        box(tx, y + 56, tw, 30, g_tab == i ? 0xff8a5a24 : hover ? 0xff3a3f48 : 0xff2a2e35, 5);
+        g_areas.push_back({tx, y + 56, tw, 30, Hit::tab, i});
+        text(tx, y + 56, tw, 30, wide(s.tabs[size_t(i)].name), 15, 0xfff5f7fa, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER);
+    }
+    const auto* rows = rows_of(s);
+    float list_y = y + 100, row_h = 50;
+    int visible = std::max(1, int((h - 100 - 84) / row_h));
+    int n = rows ? int(rows->size()) : 0;
+    g_cursor = n ? std::clamp(g_cursor, 0, n - 1) : 0;
+    if (g_cursor < g_first) g_first = g_cursor;
+    if (g_cursor >= g_first + visible) g_first = g_cursor - visible + 1;
+    g_first = std::clamp(g_first, 0, std::max(0, n - visible));
+    if (!rows) text(x + 20, list_y, w - 40, row_h, hosting() || remote_fresh() ? L"..." : L"Waiting for the host's AnyApocalypse...", 15, 0xffaeb7c2);
+    for (int i = g_first; rows && i < n && i < g_first + visible; ++i) {
+        const L::Row& r = (*rows)[size_t(i)];
+        float ry = list_y + float(i - g_first) * row_h;
+        if (i == g_cursor) box(x + 14, ry, w - 28, row_h - 3, 0xff3b3226, 4);
+        g_areas.push_back({x + 14, ry, w - 170, row_h - 3, Hit::row, i});
+        uint32_t ink = r.enabled || r.act == L::Act::None ? 0xfff5f7fa : 0xff8d949c;
+        text(x + 24, ry + 2, w - 200, 24, wide(r.label), 15, ink, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_BOLD);
+        text(x + 24, ry + 24, w - 200, 22, wide(r.detail), 12, 0xffaeb7c2, ANY_GPU_NOWRAP | ANY_GPU_VCENTER);
+        if (r.button.empty()) continue;
+        Area b{x + w - 150, ry + 6, 132, row_h - 15, Hit::button, i};
+        bool hover = r.enabled && b.contains(g_mouse_x, g_mouse_y);
+        box(b.x, b.y, b.w, b.h, !r.enabled ? 0xff2a2e35 : hover ? 0xff9a6a2c : 0xff7a5222, 4);
+        text(b.x, b.y, b.w, b.h, wide(r.button), 14, r.enabled ? 0xfffff3c4 : 0xff7d848c, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER);
+        if (r.enabled) g_areas.push_back(b);
+    }
+    text(x + 20, y + h - 80, w - 40, 22, wide(s.status), 15, 0xff9fd39a);
+    text(x + 20, y + h - 56, w - 40, 20, wide(s.footer), 12, 0xffaeb7c2);
+    text(x + 20, y + h - 34, w - 40, 20, L"Click a button (or Up/Down and Enter)   Left/Right or Tab: tabs   Wheel scrolls   Esc closes", 12, 0xffaeb7c2);
+    AnyGpuPointV1 arrow[3] = {{g_mouse_x, g_mouse_y}, {g_mouse_x, g_mouse_y + 18}, {g_mouse_x + 12, g_mouse_y + 13}};
+    AnyGpuCommandV1 c; c.kind = ANY_GPU_POLYGON; c.points = arrow; c.point_count = 3; c.color = 0xfff5f7fa;
+    gpu->emit(&c);
+    c.flags = ANY_GPU_STROKE; c.color = 0xff101214; c.stroke = 1.5f;
+    gpu->emit(&c);
+}
+
+void draw(const AnyFrameV1* f, void*) {
+    if (!f || !gpu) return;
+    if (session) { AnySessionStateV1 st; if (session->copy(&st)) g_mode = st.mode; }
+    std::lock_guard lock(g_ui_mutex);
+    g_frame_w = float(f->width); g_frame_h = float(f->height);
+    bool host_here = hosting();
+    if (!host_here && g_ready && gameplay() && survival_mode()) net_joiner_tick();
+    bool live = g_ready && f->focused && gameplay() && survival_mode() && (host_here || remote_fresh());
+    if (!live) { if (g_open) close_screen(); return; }
+    {   // the local player's facing, for where made things drop
+        static AnySessionPlayersV1 players;
+        static double at = 0;
+        if (seconds_now() - at > 0.2 && host.copy_players) {
+            at = seconds_now();
+            players = AnySessionPlayersV1{};
+            uint32_t flags = 0;
+            if (host.copy_players(&players, &flags))
+                for (uint32_t i = 0; i < players.count && i < ANYAPI_PLAYERS_CAPACITY; ++i)
+                    if ((players.players[i].valid_fields & PLAYER_LOCAL) && (players.players[i].valid_fields & PLAYER_FACING)) g_yaw = players.players[i].yaw_radians;
+        }
+    }
+    L::Screen s = screen_now();
+    if (!s.status.empty() && s.status != g_last_status) { g_last_status = s.status; g_status_until = seconds_now() + 6; }
+    if (g_open) { host.capture_input(1); draw_screen(f, s); return; }
+    float w = 560, x = (float(f->width) - w) / 2;
+    if (seconds_now() < g_status_until) {
+        float y = float(f->height) * 0.2f;
+        box(x - 60, y, w + 120, 34, 0xd0161a1d, 6);
+        text(x - 60, y, w + 120, 34, wide(g_last_status), 15, 0xffe8c66a, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER);
+    }
+    if (s.any) {
+        float y = float(f->height) * 0.64f;
+        box(x, y, w, 32, 0xd0161a1d, 6);
+        text(x, y, w, 32, L"Press " + key_name() + L": " + wide(s.title), 15, 0xfff5f7fa, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER);
+    }
+}
+
+uint32_t on_input(const AnyInputV1* e, void*) {
+    if (!e) return 0;
+    std::lock_guard lock(g_ui_mutex);
+    static bool held[256];
+    if (e->kind == ANY_FOCUS_LOST) { std::fill(std::begin(held), std::end(held), false); if (g_open) close_screen(); return 0; }
+    uint32_t key = controls && workshop_action ? controls->key(workshop_action) : uint32_t('K');
+    if (g_open) {
+        L::Screen s = screen_now();
+        const auto* rows = rows_of(s);
+        int n = rows ? int(rows->size()) : 0;
+        if (e->kind == ANY_MOUSE_MOVE) { mouse_to_frame(e->x, e->y); return 1; }
+        if (e->kind == ANY_MOUSE_WHEEL) { int step = e->wheel > 0 ? -1 : 1; g_first = std::max(0, g_first + step); g_cursor = std::clamp(g_cursor + step, 0, std::max(0, n - 1)); return 1; }
+        if (e->kind == ANY_MOUSE_DOWN) {
+            if (e->button == 2) { close_screen(); return 1; }
+            if (e->button != 1) return 1;
+            mouse_to_frame(e->x, e->y);
+            for (const Area& a : g_areas) {
+                if (!a.contains(g_mouse_x, g_mouse_y)) continue;
+                if (a.kind == Hit::close) close_screen();
+                else if (a.kind == Hit::tab) { if (g_tab != a.index) { g_tab = a.index; g_cursor = 0; g_first = 0; } }
+                else if (a.kind == Hit::row) g_cursor = a.index;
+                else if (rows && a.index < n) { g_cursor = a.index; post((*rows)[size_t(a.index)]); }
+                break;
+            }
+            return 1;
+        }
+        if (e->key < 256 && e->kind == ANY_KEY_UP) held[e->key] = false;
+        if (e->kind != ANY_KEY_DOWN || e->key >= 256) return 1;
+        uint32_t k = e->key;
+        bool repeat = held[k];
+        held[k] = true;
+        int tabs = std::max(1, int(s.tabs.size()));
+        if (k == VK_ESCAPE || (k == key && !repeat)) close_screen();
+        else if (k == VK_UP || k == 'W') g_cursor = std::max(0, g_cursor - 1);
+        else if (k == VK_DOWN || k == 'S') g_cursor = std::min(std::max(0, n - 1), g_cursor + 1);
+        else if ((k == VK_LEFT || k == VK_RIGHT || k == 'A' || k == 'D' || k == VK_TAB) && !repeat) {
+            g_tab = (g_tab + (k == VK_LEFT || k == 'A' ? tabs - 1 : 1)) % tabs; g_cursor = 0; g_first = 0;
+        } else if ((k == VK_RETURN || k == VK_SPACE || k == 'E') && !repeat && rows && g_cursor < n) post((*rows)[size_t(g_cursor)]);
+        return 1;
+    }
+    if ((e->kind != ANY_KEY_DOWN && e->kind != ANY_KEY_UP) || e->key >= 256 || e->key != key) return 0;
+    bool& was = held[e->key];
+    if (e->kind == ANY_KEY_UP) { bool consume = was; was = false; return consume ? 1 : 0; }
+    if (!g_ready || !gameplay() || !survival_mode() || !(hosting() || remote_fresh())) return 0;
+    if (was) return 1;
+    was = true;
+    g_open = true; g_host_open = hosting(); g_cursor = 0; g_first = 0;
+    host.capture_input(1);
+    centre_pointer();
+    return 1;
+}
+
+// ================================================================== install (background thread)
+void remove_hooks() {
+    h_loot.remove((void*)&hk_loot);
+    h_melee.remove((void*)&hk_melee);
+    h_ammo_init.remove((void*)&hk_ammo_init);
+    h_zombie_add.remove((void*)&hk_zombie_add);
+    h_part_add.remove((void*)&hk_part_add);
+    h_inv_add.remove((void*)&hk_inv_add);
+    h_tick.remove((void*)&hk_tick);
+}
+
+void install() {
+    using namespace anymaker::experimental;
+    for (int attempt = 0; attempt < 180 && !g_stop; ++attempt) {
+        if (attempt) Sleep(1000);
+        if (!matching_build()) { if (!attempt) log(1, "APOC_OFF reason=game_build_mismatch"); return; }
+        auto f = [](const anymaker::func_desc& d) { return route::function(d); };
+        // Must-haves: definitions, items, the tick.
+        void* need[] = {f(bind::peer_container_get_peer_by_id), f(bind::inv_file_ctor), f(bind::inv_file_dtor), f(bind::inv_file_load),
+                        f(bind::inv_get_definition_by_id), f(bind::item_world_create_item), f(bind::floor_create_item), f(bind::item_vector_ctor),
+                        f(bind::item_vector_dtor), f(bind::inventory_get_items), f(bind::inventory_destroy_item), f(bind::add_component_set),
+                        f(bind::definition_file_ctor), f(bind::definition_file_dtor), f(bind::definition_file_load), f(bind::definitions_get_by_id),
+                        f(bind::server_component_get_transform)};
+        void** tick = route::cell(bind::server_scene_tick);
+        void** inv_add = route::cell(bind::inv_add_definitions);
+        void** part_add = route::cell(bind::definitions_add_definitions);
+        auto sc = reinterpret_cast<string_ctor_t>(native(anymaker::sym::string_ctor_cstr_rva));
+        auto release = reinterpret_cast<ref_dtor_t>(native(kRefDtorRva));
+        bool all = tick && inv_add && part_add && sc && release;
+        std::string found;
+        for (void* p : need) { all = all && p; found += p ? "1" : "0"; }
+        bool inv_ok = inv_add && anymaker::readable(inv_add, 8) && (route::code_is(*inv_add, bind::inv_add_definitions.code_sig) || route::in_other_module(*inv_add));
+        bool part_ok = part_add && route::add_cell_ok(part_add);
+        if (!all || !inv_ok || !part_ok) {
+            if (attempt == 20 || attempt == 179)
+                log(attempt == 179 ? 2 : 1, "APOC_LOOKUP functions=%s tick=%d inv_add=%d/%d part_add=%d/%d natives=%d", found.c_str(), !!tick, !!inv_add, inv_ok ? 1 : 0,
+                    !!part_add, part_ok ? 1 : 0, sc && release ? 1 : 0);
+            continue;
+        }
+        peer_by_id = (get_by_id_t)need[0]; inv_file_ctor = (file_ctor_t)need[1]; inv_file_dtor = (file_ctor_t)need[2]; inv_file_load = (file_load_t)need[3];
+        inv_get = (get_definition_t)need[4]; create_item = (create_item_t)need[5]; floor_create = (floor_create_t)need[6];
+        item_vector_ctor = (vector_life_t)need[7]; item_vector_dtor = (vector_life_t)need[8]; get_items = (get_items_t)need[9];
+        destroy_item = (destroy_item_t)need[10]; component_set = (component_set_t)need[11];
+        part_file_ctor = (file_ctor_t)need[12]; part_file_dtor = (file_ctor_t)need[13]; part_file_load = (file_load_t)need[14];
+        part_get = (get_definition_t)need[15]; component_transform = (transform_t)need[16];
+        string_ctor = sc; ref_dtor = release;
+
+        std::filesystem::path game(host.game_directory ? host.game_directory : L".");
+        std::error_code ec;
+        std::filesystem::create_directories(g_data_dir, ec);
+        if (!write_items(game) || !write_parts(game)) { log(2, "APOC_OFF reason=could_not_write_definitions"); return; }
+        if (!h_tick.install(tick, (void*)&hk_tick) || !h_inv_add.install(inv_add, (void*)&hk_inv_add) || !h_part_add.install(part_add, (void*)&hk_part_add)) {
+            remove_hooks();
+            log(2, "APOC_OFF reason=hook_cell_not_writable");
+            return;
+        }
+        // Nice-to-haves, each logged: zombies, loot amounts, gathering, bunkers, body rates.
+        {
+            auto zc = (file_ctor_t)f(bind::zombie_file_ctor), zd = (file_ctor_t)f(bind::zombie_file_dtor);
+            auto zl = (file_load_t)f(bind::zombie_file_load);
+            void** zadd = route::cell(bind::zombie_add_definitions);
+            bool ok = zc && zd && zl && zadd && zc != zd && write_zombies(game);
+            if (ok) { zombie_file_ctor = zc; zombie_file_dtor = zd; zombie_file_load = zl; ok = h_zombie_add.install(zadd, (void*)&hk_zombie_add); }
+            log(ok ? 0 : 1, "APOC_HOOK zombies=%d", ok ? 1 : 0);
+        }
+        {
+            void** c = route::cell(bind::ammo_box_init);
+            bool ok = c && h_ammo_init.install(c, (void*)&hk_ammo_init);
+            log(ok ? 0 : 1, "APOC_HOOK loot_amounts=%d", ok ? 1 : 0);
+        }
+        {
+            raycast = (raycast_t)f(bind::physics_raycast);
+            hit_vector_ctor = (vector_life_t)f(bind::hit_vector_ctor); hit_vector_dtor = (vector_life_t)f(bind::hit_vector_dtor);
+            get_group = (get_group_t)f(bind::object_get_group);
+            view_transform = (transform_t)f(bind::character_view_transform);
+            void** c = route::cell(bind::melee_on_use_self);
+            bool ok = raycast && hit_vector_ctor && hit_vector_dtor && hit_vector_ctor != hit_vector_dtor && get_group && view_transform && c &&
+                      h_melee.install(c, (void*)&hk_melee);
+            log(ok ? 0 : 1, "APOC_HOOK gathering=%d (raycast=%d hits=%d group=%d view=%d melee=%d)", ok ? 1 : 0, !!raycast, hit_vector_ctor && hit_vector_dtor ? 1 : 0,
+                !!get_group, !!view_transform, !!c);
+            create_zombie_investigate = (create_zombie_t)f(bind::create_zombie_investigate);
+            create_zombie = (create_zombie_plain_t)f(bind::create_zombie);
+            log(create_zombie_investigate || create_zombie ? 0 : 1, "APOC_HOOK noise_zombies=%d", create_zombie_investigate || create_zombie ? 1 : 0);
+        }
+        {
+            void** c = route::cell(bind::dungeon_generate_loot);
+            bool ok = c && h_loot.install(c, (void*)&hk_loot);
+            log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
+        }
+        g_rate_globals[0] = static_cast<double*>(global(bind::g_infection_max_seconds));
+        g_rate_globals[1] = static_cast<double*>(global(bind::g_temp_cold_max_seconds));
+        g_rate_globals[2] = static_cast<double*>(global(bind::g_temp_hot_max_seconds));
+        log(0, "APOC_HOOK body_rates=%d%d%d", !!g_rate_globals[0], !!g_rate_globals[1], !!g_rate_globals[2]);
+        g_ready = true;
+        log(0, "APOC_READY version=%s after_s=%d draw=%d: survival worlds get the overhaul; press K for the Workshop", L::kVersion, attempt, gpu ? 1 : 0);
+        return;
+    }
+}
+}  // namespace
+}  // namespace anyapocalypse
+
+using namespace anyapocalypse;
+extern "C" __declspec(dllexport) bool AnyAPI_ModInit(const AnyModHostV1* h, AnyModCallbacksV1* out) {
+    if (!h || !out || h->struct_size != sizeof(*h) || h->abi != ANYAPI_MOD_ABI || out->struct_size != sizeof(*out)) return false;
+    host = *h; out->id = kModId; out->input = on_input;
+    if (host.plugin_directory) g_data_dir = std::filesystem::path(host.plugin_directory) / L"AnyApocalypse";
+    out->shutdown = [](void*) {
+        g_stop = true;
+        remove_hooks();
+        if (T.loaded && T.dirty) save_world();
+    };
+    return true;
+}
+extern "C" __declspec(dllexport) void AnyAPI_ModReady() {
+    auto services = AnyAPI_Services(); if (!services) return;
+    ui = static_cast<const AnyUiStateV1*>(services->query("anyapi.ui_state", 1));
+    if (!ui || ui->struct_size != sizeof(*ui) || ui->version != 1 || !ui->copy) { ui = nullptr; log(2, "APOC_OFF reason=no_ui_state"); return; }
+    gpu = static_cast<const AnyGpuDrawV1*>(services->query("anyapi.gpu_draw", 1));
+    if (gpu && (gpu->struct_size != sizeof(*gpu) || gpu->version != 1 || !gpu->emit || !gpu->register_renderer)) gpu = nullptr;
+    world_time = static_cast<const AnyWorldTimeV1*>(services->query("anyapi.world_time", 1));
+    if (world_time && (world_time->struct_size != sizeof(*world_time) || world_time->version != 1 || !world_time->copy)) world_time = nullptr;
+    session = static_cast<const AnySessionV1*>(services->query("anyapi.session", 1));
+    if (session && (session->struct_size != sizeof(*session) || session->version != 1 || !session->copy)) session = nullptr;
+    controls = static_cast<const ModControlsV1*>(services->query("anyhelpers.controls", 1));
+    if (controls && controls->struct_size == sizeof(*controls) && controls->version == 1 && controls->register_action && controls->key) {
+        ModControlActionV1 d; d.mod_id = kModId; d.mod_name = "AnyApocalypse"; d.action_id = "workshop"; d.label = "Open the Workshop"; d.default_key = 'K';
+        workshop_action = controls->register_action(&d);
+    } else controls = nullptr;
+    if (gpu && !gpu->register_renderer(draw, nullptr)) gpu = nullptr;
+    if (!gpu) log(2, "APOC_SCREEN draw=0 reason=no_gpu_draw");
+    std::thread(install).detach();
+}

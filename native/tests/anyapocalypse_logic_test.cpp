@@ -1,0 +1,247 @@
+// AnyApocalypse logic checks: tables are consistent, every recipe can be made from things that exist, the
+// processing chains close (every material has a way in), and the models behave (wear, quality, gathering, save).
+#include "../anyapocalypse_logic.h"
+#include <cassert>
+#include <cstdio>
+#include <set>
+using namespace anyapocalypse::logic;
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
+
+// Made-up stock entries in the game's shape (not game data).
+static std::vector<Entry> fake_stock() {
+    std::vector<Entry> s;
+    auto part = [&](const char* id, const char* cat, const char* cls, int tier, int cells = 8) { Entry e; e.part = true; e.id = id; e.name = id; e.category = cat; e.cls = cls; e.tech_tier = tier; e.cells = cells; s.push_back(e); };
+    auto item = [&](const char* id, const char* cls, int tier) { Entry e; e.id = id; e.name = id; e.cls = cls; e.tech_tier = tier; s.push_back(e); };
+    part("test_engine_small", "engine", "engine", 1, 64); part("test_engine_v8", "engine", "engine", 3, 400);
+    part("test_gearbox", "torque", "gearbox", 1); part("test_wheel", "wheel", "wheel", 1); part("test_seat", "control", "seat", 1);
+    part("test_lamp", "light", "light", 2); part("test_mc", "data", "microcontroller", 3); part("test_sofa", "furniture", "furniture", 1);
+    part("test_turret", "weapon", "mounted_gun", 4); part("test_jet", "aircraft", "jet_engine", 5, 300);
+    item("test_ammo_9mm", "ammo_box", 2); item("test_pistol", "gun_pistol_semi_automatic", 2); item("test_mag", "gun_magazine_pistol_semi_automatic", 2);
+    item("test_bandage", "bandage", 0); item("test_shirt", "clothing", 1); item("test_plate", "vehicle_editor_add_plate", 0);
+    item("test_axe", "melee_axe", 1); item("test_can", "jerry_can", 1); item("test_beans", "food_canned", 1);
+    return s;
+}
+
+int main() {
+    // ---- tables
+    std::set<std::string> ids;
+    for (const auto& m : kMaterials) { CHECK(ids.insert(m.id).second); CHECK(m.stack > 0 && m.stack <= 50); CHECK(std::string(m.id).rfind("apoc_", 0) == 0); }
+    for (const auto& t : kTools) CHECK(ids.insert(t.id).second);
+    for (const auto& g : kGuns) CHECK(ids.insert(g.id).second);
+    for (const auto& p : kParts) { CHECK(ids.insert(p.id).second); CHECK(p.cells[0] > 0 && p.cells[1] > 0 && p.cells[2] > 0); }
+    CHECK(material("apoc_steel") && !material("nope"));
+    CHECK(part_def("apoc_bench_forge") && is_bench(part_def("apoc_bench_forge")) && !is_bench(part_def("apoc_wall_wood")));
+    // Every bench kind but Hand has a part.
+    for (int b = 1; b < kBenchCount; ++b) {
+        bool found = false;
+        for (const auto& p : kParts) if (p.kind == PartKind::Bench && int(p.bench) == b) found = true;
+        CHECK(found);
+    }
+
+    // ---- recipes: inputs exist, outputs exist, every material (bar bunker-only, crops, blueprints) can be made or gathered
+    auto recipes = own_recipes();
+    std::set<std::string> rids;
+    std::set<std::string> made;
+    for (const auto& r : recipes) {
+        CHECK(rids.insert(r.id).second);
+        CHECK(ids.count(r.output));
+        CHECK(r.count > 0 && !r.inputs.empty());
+        made.insert(r.output);
+        for (const auto& in : r.inputs) CHECK(ids.count(in.id) || in.id == "meat" || in.id == "water");
+        CHECK(!(r.output == r.inputs[0].id && r.inputs.size() == 1 && r.count <= r.inputs[0].count));   // no free loops
+    }
+    std::set<std::string> gathered = {"apoc_log", "apoc_stone", "apoc_iron_ore", "apoc_copper_ore", "apoc_coal", "apoc_sand", "apoc_crude_oil",
+                                      "apoc_scrap_metal", "apoc_latex", "apoc_aluminium", "apoc_glass", "apoc_rubber", "apoc_plastic", "apoc_copper", "apoc_steel", "apoc_wiring"};
+    for (const auto& m : kMaterials) {
+        if (m.kind == MatKind::Bunker || m.kind == MatKind::Crop || std::string(m.id) == "apoc_blueprint") continue;
+        bool way_in = made.count(m.id) || gathered.count(m.id);
+        if (!way_in) std::printf("no way to get %s\n", m.id);
+        CHECK(way_in);
+    }
+    // Every tool, gun and part has a recipe.
+    for (const auto& t : kTools) CHECK(made.count(t.id));
+    for (const auto& g : kGuns) CHECK(made.count(g.id));
+    for (const auto& p : kParts) CHECK(made.count(p.id));
+    // The starter loop is reachable with no blueprint: workbench, sawmill, forge, steel.
+    for (const char* id : {"apoc_bench_workbench", "apoc_bench_sawmill", "apoc_bench_forge", "apoc_steel", "apoc_pickaxe"}) {
+        bool open = false;
+        for (const auto& r : recipes) if (r.output == id && !r.blueprint) open = true;
+        CHECK(open);
+    }
+
+    // ---- auto recipes for stock definitions
+    auto stock = fake_stock();
+    auto all = all_recipes(stock);
+    auto find = [&](const char* id) -> const Recipe* { for (const auto& r : all) if (r.output == id) return &r; return nullptr; };
+    CHECK(find("test_engine_small") && find("test_engine_small")->bench == Bench::MachineShop && find("test_engine_small")->quality);
+    CHECK(find("test_engine_v8") && find("test_engine_v8")->blueprint);
+    CHECK(find("test_seat") && find("test_seat")->bench == Bench::Workbench && !find("test_seat")->blueprint);
+    CHECK(find("test_lamp") && find("test_lamp")->bench == Bench::Electronics);
+    CHECK(!find("test_sofa"));
+    CHECK(!find("test_shirt") && !find("test_beans"));
+    CHECK(find("test_ammo_9mm") && find("test_ammo_9mm")->bench == Bench::Gunsmith);
+    CHECK(find("test_pistol") && find("test_pistol")->blueprint && find("test_pistol")->quality);
+    CHECK(find("test_plate") && find("test_plate")->count == 10 && !find("test_plate")->blueprint);
+    CHECK(find("test_jet") && [&] { for (auto& s : find("test_jet")->inputs) if (s.id == "apoc_military_alloy") return true; return false; }());
+    // Bigger engines cost more.
+    auto total = [](const Recipe* r) { int n = 0; for (auto& s : r->inputs) n += s.count; return n; };
+    CHECK(total(find("test_engine_v8")) > total(find("test_engine_small")));
+    // Every auto recipe's inputs are our materials.
+    for (const auto& r : all) if (r.stock) for (const auto& in : r.inputs) CHECK(material(in.id) != nullptr);
+
+    // ---- crafting plan
+    {
+        const Recipe* steel = nullptr;
+        for (const auto& r : recipes) if (r.id == "apoc_steel") steel = &r;
+        assert(steel);
+        std::vector<Have> have = {{"apoc_iron_ore", "ammo_box", 1, 10}, {"apoc_iron_ore", "ammo_box", 3, 11}, {"apoc_coal", "ammo_box", 5, 12}};
+        std::vector<Take> take; std::vector<Stack> missing;
+        CHECK(plan_craft(*steel, have, take, missing));
+        CHECK(take.size() == 3 && take[0].item_id == 10 && take[0].count == 1 && take[1].item_id == 11 && take[1].count == 1);
+        CHECK(!plan_craft(*steel, have, take, missing, 3) && missing.size() == 1 && missing[0].id == "apoc_iron_ore" && missing[0].count == 2);
+        CHECK(count_of(have, "apoc_iron_ore") == 4);
+        // Family inputs.
+        CHECK(input_matches("meat", "raw_meat_deer", "food") && !input_matches("meat", "cooked_meat", "food"));
+        CHECK(input_matches("water", "water_bottle", "drink_bottle") && !input_matches("water", "apoc_clean_water", "ammo_box"));
+    }
+
+    // ---- blueprints
+    {
+        Knowledge k;
+        int i = study_pick(all, k, 1, 42);
+        CHECK(i >= 0 && all[i].blueprint && all[i].tier <= 2);
+        std::set<std::string> learned;
+        for (int n = 0; n < 2000; ++n) { int j = study_pick(all, k, 5, n); if (j < 0) break; k.known.insert(all[j].id); learned.insert(all[j].id); }
+        CHECK(study_pick(all, k, 5, 7) == -1);
+        for (const auto& r : all) CHECK(k.knows(r));
+    }
+
+    // ---- quality and wear
+    {
+        int fine_lo = 0, fine_hi = 0;
+        for (int n = 0; n < 4000; ++n) {
+            fine_lo += roll_crafted(n, Bench::MachineShop, 0) >= Quality::Fine;
+            fine_hi += roll_crafted(n, Bench::MachineShop, 25) >= Quality::Fine;
+        }
+        CHECK(fine_hi > fine_lo * 2);
+        int junk = 0;
+        for (int n = 0; n < 4000; ++n) junk += roll_found(n, false) <= Quality::Worn;
+        CHECK(junk > 3000);   // found loot is mostly junk or worn
+        Wear w; w.quality = Quality::Standard;
+        for (int s = 0; s < 60 * 3600; s += 10) wear_tick(w, 10, 1.0, 0.0);
+        CHECK(w.condition < 5 && w.condition >= 0);
+        Wear easy; for (int s = 0; s < 60 * 3600; s += 10) wear_tick(easy, 10, 0.3, 0.0);
+        CHECK(easy.condition > 40);
+        CHECK(failure_chance(Wear{}, 1, 1) == 0);
+        Wear bad; bad.condition = 10; bad.quality = Quality::Junk;
+        CHECK(failure_chance(bad, 1, 1) > failure_chance(Wear{Quality::Military, 10, 100, 0, 0}, 1, 1));
+        CHECK(wear_power(bad) < 0.9);
+        Wear r = bad; repair(r);
+        CHECK(r.condition == 100 && r.top == 95 && r.repairs == 1);
+        CHECK(!repair_cost(bad, true).empty() && repair_cost(Wear{}, true).empty());
+    }
+
+    // ---- gathering
+    {
+        int deposits = 0, quarries = 0, n = 0;
+        for (double x = 0; x < 9600; x += 96) for (double z = 0; z < 9600; z += 96) {
+            Deposit d = deposit_at(1234, x + 48, z + 48);
+            Deposit c = deposit_at(1234, d.cx ? d.cx : x + 48, d.cz ? d.cz : z + 48);
+            ++n;
+            if (c.ore != Ore::None) { ++deposits; quarries += c.quarry; }
+        }
+        CHECK(deposits > n / 12 && deposits < n / 4);   // about one cell in seven
+        CHECK(quarries > 0 && quarries < deposits);
+        CHECK(deposit_at(1, 500, 500).ore == deposit_at(1, 500, 500).ore);   // deterministic
+        Deposit iron; iron.ore = Ore::Iron; iron.richness = 1;
+        int ore = 0;
+        for (int s = 0; s < 1000; ++s) for (auto& st : mine_swing(Tool::Pickaxe, iron, s)) if (st.id == "apoc_iron_ore") ore += st.count;
+        CHECK(ore > 300 && ore < 700);
+        CHECK(mine_swing(Tool::Axe, iron, 1).empty());
+        TreeYield t = tree_size(99);
+        CHECK(t.chops >= 4 && t.chops <= 12 && !t.felled.empty());
+        CHECK(chop_power(Tool::Chainsaw) > chop_power(Tool::Axe) && chop_power(Tool::Wrench) == 0);
+        CHECK(tree_key(5, 10.1, 10.1) == tree_key(5, 10.4, 10.2));
+        CHECK(salvage_swing(Tool::Grinder, 1, 10).noise > salvage_swing(Tool::Wrench, 1, 10).noise);
+        CHECK(salvage_swing(Tool::Grinder, 1, 0).got.empty());
+        CHECK(tool_of("apoc_chainsaw") == Tool::Chainsaw && tool_of("fire_axe") == Tool::Axe && tool_of("crowbar") == Tool::PryBar && tool_of("knife") == Tool::None);
+    }
+
+    // ---- loot, farming, body
+    {
+        Entry eng; eng.part = true; eng.category = "engine"; eng.id = "x";
+        CHECK(loot_factor(eng, true) < 1 && loot_factor(eng, false) == 1);
+        Plot p; p.crop = "apoc_potato"; p.water = 3;
+        for (int d = 0; d < 34; ++d) plot_tick(p, 0.1, false);
+        CHECK(p.grown >= 1 && !p.dead && harvest(p) == 6);
+        Plot dry; dry.crop = "apoc_corn";
+        for (int d = 0; d < 40; ++d) plot_tick(dry, 0.1, false);
+        CHECK(dry.dead && harvest(dry) == 0);
+        CHECK(sickness_chance("raw_meat", "food") > 0 && sickness_chance("apoc_cooked_meat", "ammo_box") == 0);
+        CHECK(body_profile(true).cold < 1 && body_profile(false).cold == 1);
+    }
+
+    // ---- JSON entries
+    {
+        const std::string box = "{\"id\": \"test_box\", \"name\": \"Test\", \"class\": \"ammo_box\", \"gun_magazine_capacity\": 30, \"loot_group\": \"ammo\"}";
+        std::string m = material_entry(box, kMaterials[0]);
+        assetjson::Value v = assetjson::Parser(m).parse();
+        CHECK(v.get("id").text == "apoc_log" && v.get("class").text == "ammo_box" && v.get("gun_magazine_capacity").number == 10);
+        CHECK(v.get("loot_group").text == "construction");
+        std::string p = "{\n  \"definitions\": [\n" + part_entry(kParts[0], "meshes/components/x.mesh") + "\n  ]\n}";
+        assetjson::Value pv = assetjson::Parser(p).parse();
+        CHECK(pv.get("definitions").array.size() == 1 && pv.get("definitions").array[0].get("class").text == "compass_sensor");
+        CHECK(clone_entry("not json", {}).empty());
+        CHECK(quoted("a\"b") == "\"a\\\"b\"");
+    }
+
+    // ---- save round trip
+    {
+        WorldState w;
+        w.overhaul = false; w.day = 12;
+        w.knowledge.known = {"apoc_gen_coal", "test_engine_v8"};
+        w.knowledge.crafted["apoc_steel"] = 7;
+        w.trees[123] = {123, 5, 9};
+        w.salvage_used["veh_4"] = 30;
+        w.wear["veh_4/eng_2"] = Wear{Quality::Fine, 55.5, 95, 1, 3.25};
+        w.plots["p1"] = Plot{"apoc_wheat", 4.5, 1.25, 0.5, false};
+        w.fuel["g1"] = 300;
+        w.quarries_guarded.insert("12,-4");
+        WorldState r = load_text(save_text(w));
+        CHECK(!r.overhaul && r.day == 12 && r.knowledge.known.size() == 2 && r.knowledge.crafted["apoc_steel"] == 7);
+        CHECK(r.trees[123].chops == 5 && r.trees[123].felled_day == 9 && r.salvage_used["veh_4"] == 30);
+        CHECK(r.wear["veh_4/eng_2"].quality == Quality::Fine && std::abs(r.wear["veh_4/eng_2"].condition - 55.5) < 1e-6);
+        CHECK(r.plots["p1"].crop == "apoc_wheat" && std::abs(r.plots["p1"].grown - 0.5) < 1e-6);
+        CHECK(r.fuel["g1"] == 300 && r.quarries_guarded.count("12,-4"));
+        CHECK(load_text("garbage\nwear x 9\n").wear.empty());
+    }
+
+
+    // ---- wire format
+    {
+        Screen s; s.title = "Workshop"; s.status = "Made 1 x Steel"; s.footer = "K closes";
+        s.tabs.push_back({"Forge", {{"Steel", "2 Iron Ore, 1 Coal", "Craft", Act::Craft, 31, 1, true, "apoc_steel"}, {"Glass\tx", "no", "", Act::None, 0, 0, false, ""}}});
+        s.tabs.push_back({"Blueprints", {}});
+        Screen r;
+        CHECK(decode_screen(encode_screen(s), r));
+        CHECK(r.tabs.size() == 2 && r.tabs[0].rows.size() == 2 && r.tabs[0].rows[0].act == Act::Craft && r.tabs[0].rows[0].a == 31);
+        CHECK(r.tabs[0].rows[1].label == "Glass x" && !r.tabs[0].rows[1].enabled && r.status == "Made 1 x Steel");
+        CHECK(!decode_screen("junk", r));
+        Request q; q.act = Act::Scrap; q.a = 77; q.b = -1; q.open = true; q.yaw = 1.5f;
+        Request q2;
+        CHECK(decode_request(encode_request(q), q2) && q2.act == Act::Scrap && q2.a == 77 && q2.b == -1 && q2.open);
+        CHECK(!decode_request("APOC1 Q 99 0 0 0 0", q2) && !decode_request("hello", q2));
+        DayClock c;
+        for (double t : {0.5, 0.8, 0.95, 0.02, 0.3, 0.99, 0.01}) c.step(t);
+        CHECK(c.days == 2);
+    }
+
+    // ---- fuel
+    CHECK(fuel_seconds("apoc_coal", Fuel::Coal) > 0 && fuel_seconds("apoc_log", Fuel::Coal) == 0 && fuel_seconds("apoc_diesel", Fuel::Diesel) > 0);
+    CHECK(bench_fuel_seconds("apoc_log") > 0 && bench_fuel_seconds("apoc_steel") == 0);
+
+    std::printf("anyapocalypse_logic: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
+    return failures ? 1 : 0;
+}

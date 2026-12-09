@@ -1,0 +1,38 @@
+# AnyApocalypse
+
+The survival overhaul, one DLL (`AnyApocalypse.dll`, a bundle): AnyCareer's traders and jobs plus the new
+AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build 26328453).
+
+## What 0.1.0 has (rough first pass of every system)
+
+- **Materials** (38 `apoc_` items, small stacks): logs, stone, ores, coal, sand, crude oil, scrap, planks, steel,
+  copper, glass, rubber, plastic, wiring, electronics, gunpowder, fuels, concrete; bunker-only military alloy,
+  circuit core, power cell; blueprints; crops and meals. Found in loot in small amounts.
+- **Tools and weapons**: pickaxe, sledgehammer, chainsaw, wrench set, angle grinder, cutting torch, pry bar, pipe
+  club, spear, cleaver; pipe shotgun, zip pistol, scrap rifle (clones of stock classes).
+- **Parts** (placeholder looks, real looks in phase 2): 9 benches (Sawmill, Workbench, Forge, Machine Shop,
+  Electronics, Refinery, Gunsmith, Camp Stove, Fab Lab), wood/coal/diesel generators, planter, fridge, material
+  rack, base beacon, walls, gates, floors, spikes.
+- **Workshop screen (K)**: Craft, Learn (study blueprints, scrap things), Jobs (timed crafts), Fuel, Farm, Repair,
+  World (vanilla loot toggle, host only). Benches work within 4 m; Machine Shop, Electronics, Refinery and Fab Lab
+  need a fuelled generator within 25 m; Forge and Stove burn their own fuel.
+- **Recipes**: 62 own rows plus one made for most stock parts and items (by category and class).
+- **Gathering** (melee hook): axes and chainsaws chop trees (logs or planks when felled, regrow in 3 days),
+  pickaxes and sledges mine rock (stone, plus ore inside random deposits; quarries are richer and guarded).
+- **Salvage**: wrench, grinder, torch and pry bar on wrecks; each wreck has a budget; noise pulls zombies.
+  Vehicles with AnyApocalypse pieces on them are left alone.
+- **Quality and wear**: engines get a grade and a condition once they run, wear with use and heat, and are repaired
+  at a bench (each repair lowers the top). Crafted parts roll a grade; mastery improves it.
+- **Zombies**: Armoured, Screamer, Crawler, Bloater, Brute (clones of stock kinds).
+- **Bunkers**: extra bunker-only materials and blueprints per room, about 1 in 15 rooms a vault.
+- **Body**: cold, heat and infection build faster in overhaul mode.
+- **Save**: `mods/AnyApocalypse/worlds/<seed>.txt` (host).
+
+## Not in 0.1.0 yet
+
+Wear effects (a worn engine only warns), eating raw food making you sick, trees falling over, real looks, boss
+rooms, encumbrance, vehicle drills.
+
+## Checks
+
+`native/tools/anyapocalypse_check_all.sh` runs the logic tests, the balance check and the cloud cross-compile.

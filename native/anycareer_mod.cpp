@@ -102,6 +102,16 @@
 #include <unordered_map>
 #include <vector>
 
+// MSVC builds guard the risky calls with SEH. MinGW (the cloud test build) has no SEH keywords: there a fault is not
+// caught (as steam_messages.h).
+#if defined(_MSC_VER)
+#define CAREER_TRY __try
+#define CAREER_EXCEPT __except (EXCEPTION_EXECUTE_HANDLER)
+#else
+#define CAREER_TRY if (true)
+#define CAREER_EXCEPT else
+#endif
+
 namespace anycareer {
 namespace {
 constexpr const char* kModId = "anycareer";
@@ -1163,24 +1173,24 @@ void on_zombie_hit(uint8_t* zombie, uint8_t* scene, const uint8_t* src, double b
             T.world.job_count);
 }
 void run_zombie_hit(uint8_t* zombie, uint8_t* scene, const uint8_t* src, double blood_before) {
-    __try { on_zombie_hit(zombie, scene, src, blood_before); } __except (EXCEPTION_EXECUTE_HANDLER) { log(2, "ANYCAREER_KILL ok=0 reason=native_exception"); }
+    CAREER_TRY { on_zombie_hit(zombie, scene, src, blood_before); } CAREER_EXCEPT { log(2, "ANYCAREER_KILL ok=0 reason=native_exception"); }
 }
 double blood_of(uint8_t* actor) {
-    __try { return anymaker::readable(actor + off::actor_blood, 8) ? rd<double>(actor, off::actor_blood) : 0; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    CAREER_TRY { return anymaker::readable(actor + off::actor_blood, 8) ? rd<double>(actor, off::actor_blood) : 0; }
+    CAREER_EXCEPT { return 0; }
 }
 // Cash found as loot: the game's ammo_box init fills a new box to its capacity (9999 for Cash). For Cash the mod
 // then sets a small found amount. Every other way Cash is made (the mod's drops, a save loading) sets its count after
 // init, so only loot keeps this amount.
 std::atomic<uint64_t> g_loot_rolls{0};
 void set_loot_cash(uint8_t* item) {
-    __try {
+    CAREER_TRY {
         if (!anymaker::readable(item + off::item_world_definition, 8) || !is_cash(rd<const uint8_t*>(item, off::item_world_definition))) return;
         uint64_t n = g_loot_rolls.fetch_add(1);
         int amount = logic::loot_cash_amount(logic::mix(n ^ (uint64_t(uintptr_t(item)) << 7) ^ GetTickCount64()));
         bool ok = set_count(item, off::ammo_count, amount);
         if (n < 30) log(ok ? 0 : 2, "ANYCAREER_LOOT_CASH ok=%d amount=%d", ok ? 1 : 0, amount);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { log(2, "ANYCAREER_LOOT_CASH ok=0 reason=native_exception"); }
+    } CAREER_EXCEPT { log(2, "ANYCAREER_LOOT_CASH ok=0 reason=native_exception"); }
 }
 void hk_ammo_init(uint8_t* item) {
     reinterpret_cast<ammo_box_init_t>(h_ammo_init.original)(item);
@@ -1409,13 +1419,13 @@ void trader_tick(uint8_t* scene) {
 
 // Kept apart from objects that need unwinding: __try cannot share a function with them.
 void run_trader(uint8_t* scene) {
-    __try { trader_tick(scene); } __except (EXCEPTION_EXECUTE_HANDLER) { log(2, "ANYCAREER_TRADER ok=0 reason=native_exception"); }
+    CAREER_TRY { trader_tick(scene); } CAREER_EXCEPT { log(2, "ANYCAREER_TRADER ok=0 reason=native_exception"); }
 }
 void run_publish(uint8_t* scene) {
-    __try { publish_view(scene); } __except (EXCEPTION_EXECUTE_HANDLER) { log(2, "ANYCAREER_VIEW ok=0 reason=native_exception"); }
+    CAREER_TRY { publish_view(scene); } CAREER_EXCEPT { log(2, "ANYCAREER_VIEW ok=0 reason=native_exception"); }
 }
 void run_job(uint8_t* scene, const Work& w) {
-    __try {
+    CAREER_TRY {
         switch (w.job) {
         case Job::give_cash: give_cash(scene, w); break;
         case Job::price_list: price_list(scene); break;
@@ -1428,7 +1438,7 @@ void run_job(uint8_t* scene, const Work& w) {
         case Job::test_items: test_items(scene, w); break;
         case Job::teleport: teleport(scene, w); break;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { log(2, "ANYCAREER_JOB ok=0 job=%d reason=native_exception", int(w.job)); }
+    } CAREER_EXCEPT { log(2, "ANYCAREER_JOB ok=0 job=%d reason=native_exception", int(w.job)); }
 }
 
 // ------------------------------------------------------------------ co-op (anycareer_net.h, steam_messages.h)
@@ -1575,7 +1585,7 @@ void net_host_tick(uint8_t* scene) {
     }
 }
 void run_net_host(uint8_t* scene) {
-    __try { net_host_tick(scene); } __except (EXCEPTION_EXECUTE_HANDLER) { log(2, "ANYCAREER_COOP ok=0 reason=native_exception"); }
+    CAREER_TRY { net_host_tick(scene); } CAREER_EXCEPT { log(2, "ANYCAREER_COOP ok=0 reason=native_exception"); }
 }
 
 void hk_tick(uint8_t* scene, uint8_t* server) {
