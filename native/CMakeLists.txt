@@ -585,6 +585,11 @@ add_test(NAME part_model COMMAND part_model_test "${CMAKE_CURRENT_SOURCE_DIR}/mo
          "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/part_models/sample_firebox.obj")
 add_executable(part_model_cli tools/part_models/part_model_cli.cpp)
 target_compile_options(part_model_cli PRIVATE /EHsc /utf-8)
+add_executable(zombie_model_test tests/zombie_model_test.cpp)
+target_compile_options(zombie_model_test PRIVATE /UNDEBUG /EHsc /utf-8)
+add_test(NAME zombie_model COMMAND zombie_model_test)
+add_executable(zombie_cli tools/part_models/zombie_cli.cpp)
+target_compile_options(zombie_cli PRIVATE /EHsc /utf-8)
 
 add_executable(avo_wheels_logic_test tests/avo_wheels_logic_test.cpp)
 target_compile_options(avo_wheels_logic_test PRIVATE /UNDEBUG /EHsc /utf-8)

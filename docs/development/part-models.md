@@ -123,6 +123,49 @@ Common problems:
 | cells larger than expected | Something pokes out more than 4 mm. Check the size line |
 | "PORT_x is not on the outside" | Move the empty onto the part's outer face |
 
+## Zombie looks
+
+The same flow works for zombies, starting from a stock look instead of a blank file.
+The tool is `native/zombie_model.h`, run in game by AnyModelLab.
+
+![A stock zombie and a Blender edit of it, posed by the game's own poses](part-models/zombie-proof.png)
+
+1. **Get a stock zombie.** Start the game once with AnyModelLab. Every stock look is
+   written from your own install to `AnyAPI and Modding\AnyModelLab\zombies\stock\`:
+   `zombie_a.glb` to `zombie_x.glb` (the 24 normal looks) and `venom_zombie.glb`.
+   Nothing from the game ships with the mod.
+2. **Edit it in Blender** (File > Import > glTF 2.0). Each colour is its own material,
+   named `C_rrggbb`. Change a material's Base Color to recolour every face that uses it.
+   You can reshape the body and add pieces (helmet, armour, growths, spikes) as new
+   objects. No rigging is needed. The empties named `REF_bone_...` show where the bones
+   are. Leave them, they are not exported. Keep the zombie standing where it is, in
+   metres, about 1.8 m tall, facing the same way.
+3. **Export** as `.glb` (same settings as parts), into
+   `AnyAPI and Modding\AnyModelLab\zombies\`. The name must start with the look you
+   started from, for example `zombie_c_helmet.glb` or `venom_zombie_big.glb`.
+4. **Set its stats** in the `.txt` with the same name, written with defaults the first
+   time:
+   `kind` (basic, fast, tank, acid or ambush: which stock zombie it behaves like),
+   `health`, `walk`, `run`, `damage`, and `spawn` (how often it spawns next to the basic
+   zombie's 1.0; 0 = never).
+5. **Load a world.** The new kind spawns with the others. The `.report.txt` beside the
+   model says what happened.
+
+How it works: every vertex of the edited model takes the bone weights of the nearest
+stock vertex. So a helmet follows the head and armour follows the chest, through every
+stock pose (idle, walk, run, stalk, swim, attack, jump, stun, sleeping). Pieces far from
+the body (over 15 cm) still follow the nearest body part, and the report counts them.
+New animations or a different skeleton are not possible with this.
+
+Status: the `.anim` reader and writer are **proven** on all 50 stock zombie files: the
+24 looks, venom, and their LODs are parsed and rewritten byte for byte. The posed
+preview above uses the file's own poses. That the game draws a rewritten file the same
+way is **likely**. Adding a zombie kind through `zombie_definition_container._add_definitions`
+is **likely** (AnyApocalypse uses the same route), but it has not been tested in game yet.
+
+`.anim` layout notes are at the top of `zombie_model.h`. `native/tools/part_models/zombie_cli.cpp`
+exports, imports and checks files from the command line.
+
 ## Baking models into a mod
 
 A mod can ship models inside its DLL instead of building meshes in code:

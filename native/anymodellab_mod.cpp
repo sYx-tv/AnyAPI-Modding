@@ -15,6 +15,13 @@
 // Part ids are anymodellab_<file name>: renaming a file loses the placed parts in saves. Every player needs the
 // same model files. Test tool, not for the catalog.
 //
+// Zombies (zombie_model.h): on start every stock zombie look is exported from the player's own install to
+// AnyModelLab/zombies/stock/<look>.glb. An edited copy saved as AnyModelLab/zombies/<look>_<anything>.glb (for example
+// zombie_c_helmet.glb) becomes a new zombie kind: the edited body with the stock look's skeleton and poses, weights
+// copied from the nearest stock vertex, written to rom/animations/anymodellab/. Its stats come from
+// <name>.txt beside it (written with defaults the first time). Added beside the stock kinds through
+// zombie_definition_container._add_definitions (AnyApocalypse's route), so it spawns naturally.
+//
 // EXPERIMENTAL. Hooks the part-definition loader through the experimental SDK (anymodellab_bindings.h): Anymaker
 // 0.2.0 / Steam build 26328453 only.
 #define NOMINMAX
@@ -24,6 +31,8 @@
 #include "anymodellab_bindings.h"
 #include "route_cell.h"
 #include "anymodellab_logic.h"
+#include "zombie_model.h"
+#include "vehicle_reads.h"
 #include "anymodellab_embedded.h"
 #include <algorithm>
 #include <atomic>
@@ -253,6 +262,147 @@ void hk_add_definitions(void* container, const void* file) {
     if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, ok ? "model parts added to the game's parts (%s)" : "could not load the model part definitions from %s", g_json_path.c_str());
 }
 
+
+// ================================================================== zombie looks
+using add_definitions2_t = void (*)(void* container, const void* file);
+anymaker::cell_hook h_zombie_add;
+file_ctor_t g_zfile_ctor, g_zfile_dtor;
+file_load_t g_zfile_load;
+std::string g_zombie_json, g_zombie_first, g_zombie_signature;
+thread_local bool t_zadding = false;
+
+void export_stock_zombies() {
+    std::wstring dir = g_lab_dir + L"\\zombies", stock_dir = dir + L"\\stock";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CreateDirectoryW(stock_dir.c_str(), nullptr);
+    std::vector<std::string> looks = {"venom_zombie"};
+    for (char c = 'a'; c <= 'x'; ++c) looks.push_back(std::string("zombie_") + c);
+    int wrote = 0;
+    for (const auto& look : looks) {
+        std::wstring out = stock_dir + L"\\" + wide(look) + L".glb";
+        if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+        std::string rel = zombie_stock_path(look);
+        for (char& c : rel) if (c == '/') c = '\\';
+        auto a = zombiemodel::parse_anim(read_file(g_game_dir + L"\\rom\\" + wide(rel), 32u << 20));
+        if (!a.ok()) { log(1, "stock zombie %s not exported: %s", look.c_str(), a.error.c_str()); continue; }
+        auto glb = zombiemodel::export_glb(a);
+        if (write_file(out, glb.data(), glb.size())) ++wrote;
+    }
+    if (wrote) log(0, "exported %d stock zombie looks to %s", wrote, utf8(stock_dir).c_str());
+}
+
+bool build_zombies() {
+    std::wstring dir = g_lab_dir + L"\\zombies";
+    std::string signature;
+    std::vector<std::string> files;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::string name = utf8(fd.cFileName), low = partmodel::lower(name);
+            if (!low.ends_with(".glb") && !low.ends_with(".txt")) continue;
+            char sig[96];
+            std::snprintf(sig, sizeof sig, "|%lu:%lu:%lu", fd.nFileSizeLow, fd.ftLastWriteTime.dwLowDateTime, fd.ftLastWriteTime.dwHighDateTime);
+            if (!low.ends_with(".report.txt")) signature += name + sig;
+            if (low.ends_with(".glb") && files.size() < kMaxModels) files.push_back(name);
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    if (signature == g_zombie_signature && !g_zombie_json.empty()) return true;
+    g_zombie_signature = signature;
+    g_zombie_json.clear();
+    if (files.empty()) return false;
+    std::string stock = read_file(g_game_dir + L"\\rom\\data\\zombie_definitions.json");
+    std::wstring out_dir = g_game_dir + L"\\rom\\animations\\anymodellab";
+    CreateDirectoryW(out_dir.c_str(), nullptr);
+    std::vector<std::string> entries;
+    std::string first;
+    for (const auto& file : files) {
+        std::string stem = stem_id(file), base = zombie_base(stem), id = kIdPrefix + stem, rep = file + "\n";
+        std::wstring wstem = wide(stem);
+        auto fail = [&](const std::string& why) { rep += "FAILED: " + why + "\n"; log(1, "zombie %s: %s", file.c_str(), why.c_str()); };
+        if (base.empty()) fail("the file name must start with the stock look it was made from, e.g. zombie_c_helmet.glb or venom_zombie_big.glb");
+        else if (base == stem) fail("rename it: a model named exactly like a stock look (" + base + ") would be the same zombie");
+        else {
+            std::string rel = zombie_stock_path(base);
+            for (char& c : rel) if (c == '/') c = '\\';
+            auto src = zombiemodel::parse_anim(read_file(g_game_dir + L"\\rom\\" + wide(rel), 32u << 20));
+            auto model = partmodel::from_glb(read_file(dir + L"\\" + wide(file)));
+            auto skinned = zombiemodel::skin_like(src, model);
+            if (!src.ok()) fail("stock look " + base + " could not be read: " + src.error);
+            else if (!skinned.error.empty()) fail(skinned.error);
+            else {
+                std::wstring settings_path = dir + L"\\" + wstem + L".txt";
+                std::string settings_text = read_file(settings_path);
+                if (settings_text.empty()) { settings_text = kDefaultSettings; if (base == "venom_zombie") settings_text.replace(settings_text.find("kind = basic "), 13, "kind = acid  "); write_file(settings_path, settings_text.data(), settings_text.size()); }
+                auto bytes = zombiemodel::write_anim(id, skinned.vertices, skinned.indices, src.skeleton);
+                bool ok = write_file(out_dir + L"\\" + wide(id) + L".anim", bytes.data(), bytes.size());
+                auto lod = zombiemodel::write_anim(id + "_lod", skinned.vertices, skinned.indices, src.skeleton);
+                ok = ok && write_file(out_dir + L"\\" + wide(id) + L"_lod.anim", lod.data(), lod.size());
+                std::string err;
+                std::string entry = ok ? zombie_entry(stock, id, display_name(stem), "animations/anymodellab/" + id + ".anim", parse_settings(settings_text), base == "venom_zombie" ? "acid" : "basic", err) : std::string();
+                if (!ok) fail("could not write into rom\\animations\\anymodellab");
+                else if (entry.empty()) fail(err);
+                else {
+                    entries.push_back(entry);
+                    if (first.empty()) first = id;
+                    char line[160];
+                    std::snprintf(line, sizeof line, "OK: zombie kind %s from %s, %zu triangles\n", id.c_str(), base.c_str(), skinned.indices.size() / 3);
+                    rep += line;
+                    for (auto& w : skinned.warnings) rep += "warning: " + w + "\n";
+                    log(skinned.warnings.empty() ? 0 : 1, "%s", rep.c_str());
+                }
+            }
+        }
+        write_file(dir + L"\\" + wstem + L".report.txt", rep.data(), rep.size());
+    }
+    if (entries.empty()) return false;
+    std::wstring json_file = g_lab_dir + L"\\anymodellab_zombies.json";
+    std::string json = definitions_json(entries);
+    if (!write_file(json_file, json.data(), json.size())) return false;
+    g_zombie_json = utf8(json_file);
+    g_zombie_first = first;
+    log(0, "%zu zombie kind(s) ready", entries.size());
+    return true;
+}
+
+bool zombie_present(const void* container, const std::string& id) {
+    bool found = false;
+    vehicle_reads::for_each_ref(static_cast<const uint8_t*>(container) + 8, 4096, [&](uint8_t* def) {
+        if (anymaker::readable(def, sizeof(anymaker::gc_string_view))) {
+            anymaker::gc_string_view s; std::memcpy(&s, def, sizeof s);
+            if (s.data && s.length == int64_t(id.size()) && anymaker::readable(s.data, id.size()) && std::memcmp(s.data, id.data(), id.size()) == 0) { found = true; return false; }
+        }
+        return true;
+    });
+    return found;
+}
+
+void hk_zombie_add(void* container, const void* file) {
+    reinterpret_cast<add_definitions2_t>(h_zombie_add.original)(container, file);
+    if (!g_ready.load() || t_zadding || !container) return;
+    std::lock_guard lock(g_build_mutex);
+    if (!build_zombies() || zombie_present(container, g_zombie_first)) return;
+    static std::string kept[4];
+    static int next;
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+        std::string& chars = kept[next++ % 4];
+        chars = g_zombie_json;
+        if (attempt) for (char& c : chars) if (c == '\\') c = '/';
+        GamePath path{kStoreSystem, 0, {}};
+        g_string_ctor(&path.path, chars.c_str());
+        alignas(16) uint8_t zfile[64]{};
+        g_zfile_ctor(zfile);
+        g_zfile_load(&ok, zfile, &path);
+        if (ok) { t_zadding = true; reinterpret_cast<add_definitions2_t>(h_zombie_add.original)(container, zfile); t_zadding = false; }
+        g_zfile_dtor(zfile);
+    }
+    static std::atomic<int> logs{8};
+    if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, ok ? "zombie kinds added (%s)" : "could not load the zombie definitions from %s", g_zombie_json.c_str());
+}
+
 // ================================================================== install (background thread)
 void install_hooks() {
     using namespace anymaker::experimental;
@@ -280,6 +430,15 @@ void install_hooks() {
             if (!build(true)) { log(1, "no model parts to add; put .glb files in %s and restart", utf8(g_lab_dir).c_str()); }
         }
         if (!h_add_definitions.install(add, (void*)&hk_add_definitions)) { log(2, "the definitions hook cell was already taken or not writable; AnyModelLab is off"); return; }
+        // Zombie looks: optional, the parts work without them.
+        export_stock_zombies();
+        void** zadd = route::cell(bind::zombie_add_definitions);
+        g_zfile_ctor = reinterpret_cast<file_ctor_t>(route::function(bind::zombie_file_ctor));
+        g_zfile_dtor = reinterpret_cast<file_ctor_t>(route::function(bind::zombie_file_dtor));
+        g_zfile_load = reinterpret_cast<file_load_t>(route::function(bind::zombie_file_load));
+        if (!zadd || !g_zfile_ctor || !g_zfile_dtor || !g_zfile_load) log(1, "zombie definition functions not found (add=%d ctor=%d dtor=%d load=%d); zombie looks are off", !!zadd, !!g_zfile_ctor, !!g_zfile_dtor, !!g_zfile_load);
+        else if (!h_zombie_add.install(zadd, (void*)&hk_zombie_add)) log(1, "the zombie definitions hook cell was taken; zombie looks are off");
+        else { std::lock_guard lock(g_build_mutex); build_zombies(); }
         g_ready = true;
         log(0, "Ready after %d s. Model folder: %s", attempt, utf8(g_lab_dir).c_str());
         return;
@@ -292,7 +451,7 @@ using namespace anymodellab;
 extern "C" __declspec(dllexport) bool AnyAPI_ModInit(const AnyModHostV1* h, AnyModCallbacksV1* out) {
     if (!h || !out || h->struct_size != sizeof(*h) || h->abi != ANYAPI_MOD_ABI || out->struct_size != sizeof(*out)) return false;
     host = *h; out->id = kModId;
-    out->shutdown = [](void*) { g_stop = true; h_add_definitions.remove((void*)&hk_add_definitions); };
+    out->shutdown = [](void*) { g_stop = true; h_zombie_add.remove((void*)&hk_zombie_add); h_add_definitions.remove((void*)&hk_add_definitions); };
     return true;
 }
 extern "C" __declspec(dllexport) void AnyAPI_ModReady() {
