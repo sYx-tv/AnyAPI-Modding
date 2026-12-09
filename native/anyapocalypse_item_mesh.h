@@ -1,0 +1,568 @@
+#pragma once
+// AnyApocalypse item looks: two designs (variant 0 = A, 1 = B) for every material, tool and gun, built from simple
+// shapes at start-up (as AnyCareer's Cash and AnyLaser's parts are). Nate picks one per item (2026-12-09: "send me
+// 2 of each item and ill approve one"). Units are metres; items sit on y = 0, centred on x and z, longest along x.
+// tools/anyapocalypse_item_preview.cpp writes every design to mesh files for the preview sheets.
+#include "anylaser_mesh.h"
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+namespace anyapocalypse::looks {
+using anylaser::MeshBuilder;
+
+struct V3 { double x, y, z; };
+inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline V3 operator*(V3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+inline double dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline V3 norm(V3 a) { double l = std::sqrt(dot(a, a)); return l > 1e-12 ? a * (1 / l) : V3{0, 1, 0}; }
+
+struct C { uint8_t c[3]; };
+inline C rgb(int r, int g, int b) { return {{uint8_t(r), uint8_t(g), uint8_t(b)}}; }
+inline C shade(C k, double f) { return rgb(std::min(255, int(k.c[0] * f)), std::min(255, int(k.c[1] * f)), std::min(255, int(k.c[2] * f))); }
+
+// A small modelling kit on top of the part mesh builder: boxes and cylinders in any direction, ellipsoids.
+struct Kit {
+    MeshBuilder& b;
+    uint32_t v(V3 p, V3 n, C k) { return b.vertex(p.x, p.y, p.z, n.x, n.y, n.z, k.c); }
+    // A quad a b c d listed counter-clockwise seen from outside (normal n).
+    void quad(V3 a, V3 bb, V3 c, V3 d, V3 n, C k) {
+        uint32_t i0 = v(a, n, k), i1 = v(bb, n, k), i2 = v(c, n, k), i3 = v(d, n, k);
+        b.tri(i0, i1, i2); b.tri(i0, i2, i3);
+    }
+    // A box at `centre` with half sizes h along the axes u, w and their cross (u, up-ish, w).
+    // up = z means "lying in the x-y plane": h.y is then the width in that plane and h.z the thickness along z.
+    void obox(V3 centre, V3 u, V3 up, V3 h, C k) {
+        u = norm(u); V3 w = norm(cross(u, up)); V3 vv = cross(w, u);
+        if (std::fabs(up.z) > 0.9 && std::fabs(u.z) < 0.5) { V3 t = vv; vv = w; w = t; }
+        V3 ax[3] = {u * h.x, vv * h.y, w * h.z};
+        for (int a = 0; a < 3; ++a)
+            for (int s = -1; s <= 1; s += 2) {
+                V3 n = ax[a] * double(s), p = ax[(a + 1) % 3], q = ax[(a + 2) % 3];
+                V3 cc = centre + n;
+                V3 c0 = cc - p - q, c1 = cc + p - q, c2 = cc + p + q, c3 = cc - p + q;
+                V3 nn = norm(n);
+                if (dot(cross(c1 - c0, c2 - c0), nn) > 0) quad(c0, c1, c2, c3, nn, k); else quad(c0, c3, c2, c1, nn, k);
+            }
+    }
+    void box(V3 lo, V3 hi, C k) { b.box(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, k.c); }
+    // A closed tube from p0 to p1, radii r0 and r1.
+    void tube(V3 p0, V3 p1, double r0, double r1, C k, int seg = 16, bool caps = true) {
+        V3 ax = norm(p1 - p0);
+        V3 ref = std::fabs(ax.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0};
+        V3 e1 = norm(cross(ax, ref)), e2 = cross(ax, e1);
+        double len = std::sqrt(dot(p1 - p0, p1 - p0)), slope = (r0 - r1) / (len > 1e-9 ? len : 1);
+        for (int i = 0; i < seg; ++i) {
+            double a0 = 2 * MeshBuilder::kPi * i / seg, a1 = 2 * MeshBuilder::kPi * (i + 1) / seg;
+            V3 d0 = e1 * std::cos(a0) + e2 * std::sin(a0), d1 = e1 * std::cos(a1) + e2 * std::sin(a1);
+            V3 n0 = norm(d0 + ax * slope), n1 = norm(d1 + ax * slope);
+            uint32_t q0 = v(p0 + d0 * r0, n0, k), q1 = v(p0 + d1 * r0, n1, k), q2 = v(p1 + d1 * r1, n1, k), q3 = v(p1 + d0 * r1, n0, k);
+            b.tri(q0, q1, q2); b.tri(q0, q2, q3);
+            if (caps) {
+                uint32_t c0 = v(p0, ax * -1, k), a = v(p0 + d1 * r0, ax * -1, k), bb = v(p0 + d0 * r0, ax * -1, k);
+                b.tri(c0, a, bb);
+                uint32_t c1 = v(p1, ax, k), e = v(p1 + d0 * r1, ax, k), f = v(p1 + d1 * r1, ax, k);
+                b.tri(c1, e, f);
+            }
+        }
+    }
+    void rod(V3 p0, V3 p1, double r, C k, int seg = 12) { tube(p0, p1, r, r, k, seg); }
+    // An ellipsoid (radii rx, ry, rz) with an optional lumpy wobble (rocks, potatoes).
+    void blob(V3 c, V3 r, C k, double wobble = 0, uint32_t seed = 1, int seg = 12) {
+        auto at = [&](int i, int j, V3& p, V3& n) {
+            double th = MeshBuilder::kPi * i / seg, ph = 2 * MeshBuilder::kPi * j / seg;
+            V3 d{std::sin(th) * std::cos(ph), std::cos(th), std::sin(th) * std::sin(ph)};
+            uint32_t h = (uint32_t(i % seg) * 73856093u) ^ (uint32_t(j % seg) * 19349663u) ^ (seed * 83492791u);
+            h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+            double f = (i == 0 || i == seg) ? 1.0 : 1.0 + wobble * ((h % 1000) / 1000.0 - 0.5);
+            p = c + V3{d.x * r.x * f, d.y * r.y * f, d.z * r.z * f};
+            n = norm(V3{d.x / r.x, d.y / r.y, d.z / r.z});
+        };
+        for (int i = 0; i < seg; ++i)
+            for (int j = 0; j < seg; ++j) {
+                V3 p[4], n[4];
+                at(i, j, p[0], n[0]); at(i + 1, j, p[1], n[1]); at(i + 1, j + 1, p[2], n[2]); at(i, j + 1, p[3], n[3]);
+                uint32_t q[4];
+                for (int t = 0; t < 4; ++t) q[t] = v(p[t], n[t], k);
+                b.tri(q[0], q[2], q[1]); b.tri(q[0], q[3], q[2]);
+            }
+    }
+};
+
+namespace col {
+inline const C bark = rgb(92, 64, 40), wood = rgb(176, 132, 84), wood_end = rgb(214, 178, 122), stone = rgb(128, 126, 120);
+inline const C iron = rgb(150, 92, 66), copper_ore = rgb(70, 140, 120), coal = rgb(32, 32, 34), sand = rgb(212, 188, 136);
+inline const C steel = rgb(170, 176, 182), dark = rgb(46, 48, 52), rust = rgb(146, 82, 48), copper = rgb(196, 112, 64);
+inline const C alu = rgb(206, 210, 214), glass = rgb(150, 200, 210), rubber = rgb(30, 30, 32), white = rgb(232, 230, 222);
+inline const C red = rgb(186, 44, 36), yellow = rgb(222, 180, 40), green = rgb(70, 120, 60), olive = rgb(92, 98, 62);
+inline const C blue = rgb(52, 92, 168), cloth = rgb(156, 140, 112), paper = rgb(64, 104, 170), black = rgb(22, 22, 24);
+inline const C orange = rgb(220, 112, 36), board = rgb(36, 110, 60), gold = rgb(212, 176, 70), cyan = rgb(60, 220, 230);
+inline const C bread = rgb(196, 140, 74), meat = rgb(122, 52, 40), tomato = rgb(200, 40, 32), corn = rgb(232, 196, 64);
+inline const C leaf = rgb(84, 140, 58), potato = rgb(170, 132, 84), wheat = rgb(214, 180, 96), concrete = rgb(160, 160, 154);
+}
+
+// ---------------------------------------------------------------- materials
+inline void logs(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) {   // A: a stack of three short logs
+        const V3 at[3] = {{0, 0.07, -0.075}, {0, 0.07, 0.075}, {0, 0.2, 0}};
+        for (auto p : at) { k.tube(p + V3{-0.3, 0, 0}, p + V3{0.3, 0, 0}, 0.07, 0.07, bark, 14); k.tube(p + V3{0.3, 0, 0}, p + V3{0.302, 0, 0}, 0.06, 0.06, wood_end, 14); k.tube(p + V3{-0.302, 0, 0}, p + V3{-0.3, 0, 0}, 0.06, 0.06, wood_end, 14); }
+    } else {        // B: one thick log with a cut end and a stub branch
+        k.tube({-0.35, 0.11, 0}, {0.35, 0.1, 0}, 0.11, 0.095, bark, 16);
+        k.tube({0.35, 0.1, 0}, {0.352, 0.1, 0}, 0.085, 0.085, wood_end, 16);
+        k.tube({0.05, 0.17, 0}, {0.12, 0.3, 0.03}, 0.025, 0.015, bark, 8);
+    }
+}
+inline void rocks(Kit& k, int v, C c, C fleck, bool flecks, uint32_t seed) {
+    if (v == 0) {   // A: a pile of three rocks
+        k.blob({-0.06, 0.06, 0}, {0.09, 0.06, 0.08}, c, 0.35, seed);
+        k.blob({0.07, 0.05, 0.03}, {0.07, 0.05, 0.06}, shade(c, 0.9), 0.35, seed + 1);
+        k.blob({0.01, 0.13, -0.01}, {0.06, 0.05, 0.05}, shade(c, 1.08), 0.35, seed + 2);
+        if (flecks) for (int i = 0; i < 6; ++i) k.blob({-0.08 + 0.03 * i, 0.08 + 0.02 * (i % 3), 0.06 - 0.02 * (i % 2)}, {0.015, 0.012, 0.015}, fleck, 0.2, seed + 9 + i, 6);
+    } else {        // B: one big chunk in a canvas sling
+        k.blob({0, 0.1, 0}, {0.14, 0.1, 0.11}, c, 0.45, seed + 5, 10);
+        if (flecks) for (int i = 0; i < 8; ++i) k.blob({-0.1 + 0.028 * i, 0.12 + 0.03 * (i % 3) - 0.03, 0.095 * ((i % 2) ? 1 : -1)}, {0.02, 0.016, 0.012}, fleck, 0.2, seed + 20 + i, 6);
+        k.box({-0.16, 0, -0.025}, {0.16, 0.012, 0.025}, col::cloth);
+    }
+}
+inline void sack(Kit& k, int v, C bag, C band, C fill) {
+    if (v == 0) {   // A: a tied sack
+        k.blob({0, 0.12, 0}, {0.14, 0.12, 0.1}, bag, 0.12, 3, 12);
+        k.tube({0, 0.22, 0}, {0, 0.27, 0}, 0.04, 0.025, bag, 10);
+        k.tube({0, 0.235, 0}, {0, 0.25, 0}, 0.045, 0.045, band, 10);
+    } else {        // B: an open bucket of it
+        k.tube({0, 0, 0}, {0, 0.2, 0}, 0.1, 0.12, band, 18);
+        k.tube({0, 0.19, 0}, {0, 0.205, 0}, 0.11, 0.11, fill, 18);
+        k.blob({0, 0.205, 0}, {0.1, 0.03, 0.1}, fill, 0.2, 7, 10);
+    }
+}
+inline void can(Kit& k, int v, C body, C cap, bool barrel) {
+    if (barrel) {
+        if (v == 0) {   // A: a small drum
+            k.tube({0, 0, 0}, {0, 0.36, 0}, 0.13, 0.13, body, 20);
+            for (double y : {0.09, 0.27}) k.tube({0, y, 0}, {0, y + 0.015, 0}, 0.135, 0.135, shade(body, 0.7), 20);
+            k.rod({0.06, 0.36, 0}, {0.06, 0.375, 0}, 0.02, cap, 8);
+        } else {        // B: a glass jug with a cork
+            k.tube({0, 0, 0}, {0, 0.18, 0}, 0.09, 0.09, body, 16);
+            k.tube({0, 0.18, 0}, {0, 0.25, 0}, 0.09, 0.03, body, 16);
+            k.rod({0, 0.25, 0}, {0, 0.29, 0}, 0.025, cap, 8);
+        }
+        return;
+    }
+    if (v == 0) {   // A: a jerry can
+        k.box({-0.12, 0, -0.06}, {0.12, 0.32, 0.06}, body);
+        k.box({-0.1, 0.3, -0.035}, {0.06, 0.34, 0.035}, shade(body, 0.8));
+        k.tube({0.08, 0.32, 0}, {0.11, 0.37, 0}, 0.025, 0.02, cap, 10);
+        k.box({-0.123, 0.1, -0.061}, {0.123, 0.12, 0.061}, shade(body, 0.75));
+    } else {        // B: a round can with a spout
+        k.tube({0, 0, 0}, {0, 0.24, 0}, 0.09, 0.09, body, 18);
+        k.tube({0, 0.24, 0}, {0, 0.27, 0}, 0.09, 0.05, shade(body, 0.85), 18);
+        k.tube({0.03, 0.26, 0}, {0.12, 0.33, 0}, 0.012, 0.008, cap, 8);
+        k.rod({-0.08, 0.2, 0}, {-0.12, 0.2, 0}, 0.01, cap, 6);
+    }
+}
+inline void ingots(Kit& k, int v, C c) {
+    if (v == 0) {   // A: three bars stacked 2 + 1
+        for (int i = 0; i < 2; ++i) k.obox({0, 0.025, -0.045 + 0.09 * i}, {1, 0, 0}, {0, 1, 0}, {0.13, 0.025, 0.04}, c);
+        k.obox({0, 0.075, 0}, {1, 0, 0}, {0, 1, 0}, {0.13, 0.025, 0.04}, shade(c, 1.08));
+    } else {        // B: bar stock tied together
+        for (int i = 0; i < 4; ++i) k.rod({-0.25, 0.025 + 0.045 * (i / 2), -0.025 + 0.05 * (i % 2)}, {0.25, 0.025 + 0.045 * (i / 2), -0.025 + 0.05 * (i % 2)}, 0.022, c, 8);
+        for (double x : {-0.15, 0.15}) k.box({x - 0.01, 0, -0.06}, {x + 0.01, 0.1, 0.06}, col::rust);
+    }
+}
+inline void sheets(Kit& k, int v, C c, C trim) {
+    if (v == 0) {   // A: a stack of sheets
+        for (int i = 0; i < 4; ++i) k.box({-0.18 + 0.01 * i, 0.012 * i, -0.13 + 0.006 * i}, {0.18 + 0.01 * i, 0.012 * i + 0.01, 0.13 + 0.006 * i}, i % 2 ? c : shade(c, 0.9));
+        k.box({-0.02, 0, -0.14}, {0.02, 0.06, 0.14}, trim);
+    } else {        // B: a roll
+        k.tube({-0.18, 0.08, 0}, {0.18, 0.08, 0}, 0.08, 0.08, c, 18);
+        k.tube({-0.185, 0.08, 0}, {0.185, 0.08, 0}, 0.02, 0.02, trim, 8);
+    }
+}
+inline void planks(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { for (int i = 0; i < 4; ++i) k.box({-0.4, 0.02 * i, -0.06 + (i % 2) * 0.005}, {0.4, 0.02 * i + 0.019, 0.06 + (i % 2) * 0.005}, i % 2 ? wood : shade(wood, 0.92)); }
+    else { for (int i = 0; i < 3; ++i) k.box({-0.4, 0, -0.14 + 0.095 * i}, {0.4, 0.025, -0.06 + 0.095 * i}, shade(wood, 0.9 + 0.06 * i)); k.box({-0.3, 0.025, -0.15}, {-0.27, 0.05, 0.15}, rust); k.box({0.27, 0.025, -0.15}, {0.3, 0.05, 0.15}, rust); }
+}
+inline void scrap(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) {   // A: bent panels and a pipe
+        k.obox({-0.03, 0.03, 0}, {1, 0.2, 0.1}, {0, 1, 0}, {0.14, 0.006, 0.09}, rust);
+        k.obox({0.05, 0.07, 0.03}, {0.8, -0.3, 0.5}, {0, 1, 0.2}, {0.1, 0.005, 0.07}, steel);
+        k.rod({-0.15, 0.02, 0.08}, {0.17, 0.05, -0.06}, 0.018, dark, 10);
+    } else {        // B: a crushed bale
+        k.obox({0, 0.08, 0}, {1, 0, 0.1}, {0, 1, 0}, {0.13, 0.08, 0.1}, rust);
+        for (int i = 0; i < 5; ++i) k.obox({-0.1 + 0.05 * i, 0.08 + 0.02 * (i % 2), 0.1}, {1, 0.4 * (i % 2), 0}, {0, 1, 0}, {0.03, 0.05, 0.01}, i % 2 ? steel : dark);
+        k.box({-0.14, 0.07, -0.11}, {0.14, 0.09, 0.11}, dark);
+    }
+}
+inline void fabric(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { for (int i = 0; i < 3; ++i) k.box({-0.14, 0.03 * i, -0.1}, {0.14, 0.03 * i + 0.028, 0.1}, i == 1 ? shade(cloth, 0.8) : cloth); }
+    else { k.tube({-0.12, 0.06, 0}, {0.12, 0.06, 0}, 0.06, 0.06, cloth, 16); k.box({-0.02, 0, -0.065}, {0.02, 0.125, 0.065}, rust); }
+}
+inline void spool(Kit& k, int v, C wire) {
+    using namespace col;
+    if (v == 0) {   // A: a cable spool
+        k.tube({0, 0.07, -0.06}, {0, 0.07, 0.06}, 0.05, 0.05, wire, 18);
+        k.tube({0, 0.07, -0.07}, {0, 0.07, -0.06}, 0.075, 0.075, wood, 18);
+        k.tube({0, 0.07, 0.06}, {0, 0.07, 0.07}, 0.075, 0.075, wood, 18);
+    } else {        // B: a coil of loose wire
+        for (int i = 0; i < 10; ++i) {
+            double a0 = 2 * MeshBuilder::kPi * i / 10, a1 = 2 * MeshBuilder::kPi * (i + 1) / 10;
+            for (int r = 0; r < 3; ++r) k.rod({0.1 * std::cos(a0), 0.012 + 0.016 * r, 0.1 * std::sin(a0)}, {0.1 * std::cos(a1), 0.012 + 0.016 * r, 0.1 * std::sin(a1)}, 0.009, r == 1 ? shade(wire, 0.8) : wire, 6);
+        }
+    }
+}
+inline void electronics(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) {   // A: a circuit board with chips
+        k.box({-0.12, 0, -0.08}, {0.12, 0.008, 0.08}, board);
+        k.box({-0.06, 0.008, -0.03}, {0.02, 0.018, 0.04}, black);
+        for (int i = 0; i < 4; ++i) k.rod({0.05, 0.008, -0.05 + 0.03 * i}, {0.05, 0.03, -0.05 + 0.03 * i}, 0.008, i % 2 ? yellow : blue, 8);
+        k.box({-0.12, 0.008, -0.08}, {-0.1, 0.012, 0.08}, gold);
+    } else {        // B: a gutted radio
+        k.box({-0.12, 0, -0.05}, {0.12, 0.12, 0.05}, dark);
+        k.box({-0.1, 0.02, 0.05}, {0.02, 0.1, 0.052}, steel);
+        k.tube({0.06, 0.06, 0.05}, {0.06, 0.06, 0.06}, 0.025, 0.025, black, 14);
+        k.box({-0.1, 0.12, -0.03}, {0.1, 0.13, 0.03}, board);
+    }
+}
+inline void gunpowder(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { k.tube({0, 0, 0}, {0, 0.14, 0}, 0.06, 0.06, rgb(60, 60, 64), 16); k.tube({0, 0.14, 0}, {0, 0.16, 0}, 0.055, 0.03, steel, 16); k.box({-0.061, 0.04, -0.03}, {-0.059, 0.1, 0.03}, red); }
+    else { k.blob({0, 0.06, 0}, {0.08, 0.06, 0.07}, rgb(120, 104, 80), 0.1, 4); k.tube({0, 0.1, 0}, {0, 0.14, 0}, 0.03, 0.015, rgb(120, 104, 80), 10); k.tube({0, 0.11, 0}, {0, 0.12, 0}, 0.034, 0.034, black, 10); }
+}
+inline void military_alloy(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { k.obox({0, 0.03, 0}, {1, 0, 0}, {0, 1, 0}, {0.16, 0.03, 0.1}, olive); k.box({-0.1, 0.06, -0.04}, {0.04, 0.062, 0.04}, yellow); k.box({0.06, 0.06, -0.08}, {0.14, 0.062, 0.08}, black); }
+    else { for (int i = 0; i < 3; ++i) k.obox({0, 0.02 + 0.04 * i, 0}, {1, 0, 0.05 * i}, {0, 1, 0}, {0.15, 0.018, 0.09}, i == 2 ? olive : shade(olive, 0.85)); k.box({-0.03, 0.1, -0.03}, {0.03, 0.102, 0.03}, white); }
+}
+inline void circuit_core(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { k.box({-0.06, 0, -0.06}, {0.06, 0.12, 0.06}, dark); k.box({-0.04, 0.02, 0.06}, {0.04, 0.1, 0.064}, cyan); k.box({-0.04, 0.12, -0.04}, {0.04, 0.125, 0.04}, gold); }
+    else { k.tube({0, 0, 0}, {0, 0.14, 0}, 0.05, 0.05, glass, 6); k.tube({0, 0.02, 0}, {0, 0.12, 0}, 0.03, 0.03, cyan, 6); k.tube({0, 0.14, 0}, {0, 0.16, 0}, 0.055, 0.055, steel, 6); k.tube({0, -0.0, 0}, {0, 0.02, 0}, 0.055, 0.055, steel, 6); }
+}
+inline void power_cell(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { k.tube({0, 0, 0}, {0, 0.2, 0}, 0.045, 0.045, olive, 16); k.tube({0, 0.2, 0}, {0, 0.215, 0}, 0.02, 0.02, steel, 10); k.tube({0, 0.08, 0}, {0, 0.12, 0}, 0.046, 0.046, yellow, 16); }
+    else { k.box({-0.08, 0, -0.05}, {0.08, 0.14, 0.05}, dark); k.box({-0.06, 0.14, -0.02}, {-0.03, 0.16, 0.02}, red); k.box({0.03, 0.14, -0.02}, {0.06, 0.16, 0.02}, black); k.box({-0.07, 0.04, 0.05}, {0.07, 0.09, 0.052}, cyan); }
+}
+inline void blueprint(Kit& k, int v) {
+    using namespace col;
+    if (v == 0) { k.tube({-0.18, 0.03, 0}, {0.18, 0.03, 0}, 0.03, 0.03, paper, 14); k.tube({-0.04, 0.03, 0}, {-0.02, 0.03, 0}, 0.032, 0.032, red, 14); }
+    else { k.box({-0.14, 0, -0.1}, {0.14, 0.006, 0.1}, paper); for (int i = 0; i < 4; ++i) k.box({-0.12, 0.006, -0.08 + 0.05 * i}, {0.1, 0.007, -0.075 + 0.05 * i}, white); k.box({0.04, 0.006, -0.08}, {0.045, 0.007, 0.08}, white); }
+}
+inline void crop(Kit& k, int v, int which) {
+    using namespace col;
+    if (which == 0) {   // potato
+        if (v == 0) { k.blob({-0.03, 0.03, 0}, {0.05, 0.03, 0.035}, potato, 0.25, 11); k.blob({0.04, 0.028, 0.02}, {0.04, 0.028, 0.03}, shade(potato, 0.92), 0.25, 12); }
+        else { k.blob({0, 0.04, 0}, {0.07, 0.04, 0.05}, potato, 0.3, 13); k.tube({0.02, 0.07, 0}, {0.04, 0.1, 0.01}, 0.006, 0.003, leaf, 6); }
+    } else if (which == 1) {   // corn
+        if (v == 0) { k.tube({-0.12, 0.035, 0}, {0.1, 0.035, 0}, 0.035, 0.02, corn, 14); k.obox({0.0, 0.04, 0.02}, {1, 0.1, 0.3}, {0, 1, 0}, {0.13, 0.003, 0.025}, leaf); }
+        else { for (int i = 0; i < 2; ++i) k.tube({-0.1, 0.03, -0.035 + 0.07 * i}, {0.1, 0.03, -0.035 + 0.07 * i}, 0.03, 0.02, corn, 12); k.box({-0.13, 0, -0.07}, {-0.1, 0.06, 0.07}, wheat); }
+    } else if (which == 2) {   // tomato
+        if (v == 0) { k.blob({0, 0.035, 0}, {0.04, 0.035, 0.04}, tomato, 0.06, 14); k.tube({0, 0.068, 0}, {0, 0.08, 0}, 0.006, 0.004, leaf, 6); }
+        else { for (int i = 0; i < 3; ++i) k.blob({-0.045 + 0.045 * i, 0.025, 0.01 * (i % 2)}, {0.025, 0.025, 0.025}, tomato, 0.05, 15 + i, 10); k.rod({-0.06, 0.05, 0}, {0.06, 0.05, 0}, 0.004, leaf, 5); }
+    } else {   // wheat
+        if (v == 0) { for (int i = 0; i < 7; ++i) { double z = -0.03 + 0.01 * i; k.rod({-0.2, 0.02, z}, {0.12, 0.02 + 0.005 * (i % 3), z}, 0.004, wheat, 5); k.tube({0.12, 0.02 + 0.005 * (i % 3), z}, {0.2, 0.025 + 0.005 * (i % 3), z}, 0.008, 0.004, shade(wheat, 1.1), 6); } k.tube({-0.06, 0.02, -0.04}, {-0.06, 0.02, 0.04}, 0.02, 0.02, rust, 8); }
+        else { k.blob({0, 0.1, 0}, {0.12, 0.1, 0.09}, cloth, 0.1, 16); k.blob({0, 0.2, 0}, {0.07, 0.03, 0.06}, wheat, 0.4, 17); }
+    }
+}
+inline void meal(Kit& k, int v, int which) {
+    using namespace col;
+    if (which == 0) {   // cooked meat
+        if (v == 0) { k.blob({0, 0.02, 0}, {0.08, 0.02, 0.06}, meat, 0.15, 21); k.rod({0.06, 0.02, 0}, {0.13, 0.02, 0}, 0.008, white, 8); }
+        else { k.tube({0, 0, 0}, {0, 0.01, 0}, 0.1, 0.1, steel, 18); k.blob({0, 0.025, 0}, {0.07, 0.018, 0.05}, meat, 0.15, 22); }
+    } else if (which == 1) {   // stew
+        if (v == 0) { k.tube({0, 0, 0}, {0, 0.1, 0}, 0.09, 0.1, dark, 18); k.tube({0, 0.1, 0}, {0, 0.104, 0}, 0.085, 0.085, rgb(130, 70, 40), 18); k.rod({-0.1, 0.09, 0}, {-0.14, 0.09, 0}, 0.008, dark, 6); k.rod({0.1, 0.09, 0}, {0.14, 0.09, 0}, 0.008, dark, 6); }
+        else { k.tube({0, 0, 0}, {0, 0.05, 0}, 0.05, 0.08, white, 18); k.tube({0, 0.05, 0}, {0, 0.054, 0}, 0.072, 0.072, rgb(130, 70, 40), 18); k.blob({0.02, 0.056, 0.01}, {0.015, 0.01, 0.015}, col::potato, 0.1, 30, 6); k.blob({-0.025, 0.056, -0.01}, {0.012, 0.008, 0.012}, col::orange, 0.1, 31, 6); }
+    } else if (which == 2) {   // bread
+        if (v == 0) { k.blob({0, 0.045, 0}, {0.12, 0.045, 0.06}, bread, 0.05, 23); for (int i = 0; i < 3; ++i) k.obox({-0.06 + 0.06 * i, 0.088, 0}, {0.3, 0, 1}, {0, 1, 0}, {0.005, 0.003, 0.04}, shade(bread, 1.2)); }
+        else { k.tube({-0.14, 0.03, 0}, {0.14, 0.03, 0}, 0.03, 0.025, bread, 14); for (int i = 0; i < 4; ++i) k.obox({-0.09 + 0.06 * i, 0.058, 0}, {1, 0, 0.6}, {0, 1, 0}, {0.022, 0.003, 0.006}, shade(bread, 1.25)); }
+    } else {   // clean water
+        if (v == 0) { k.tube({0, 0, 0}, {0, 0.2, 0}, 0.035, 0.035, glass, 14); k.tube({0, 0.2, 0}, {0, 0.24, 0}, 0.035, 0.015, glass, 14); k.tube({0, 0.24, 0}, {0, 0.26, 0}, 0.016, 0.016, blue, 10); k.tube({0, 0.07, 0}, {0, 0.13, 0}, 0.036, 0.036, white, 14); }
+        else { k.tube({0, 0, 0}, {0, 0.18, 0}, 0.06, 0.06, steel, 16); k.tube({0, 0.18, 0}, {0, 0.2, 0}, 0.03, 0.03, dark, 10); k.rod({-0.06, 0.15, 0}, {-0.09, 0.15, 0}, 0.006, dark, 6); }
+    }
+}
+
+// ---------------------------------------------------------------- tools, weapons, guns
+// Drawn in profile: handle along x, the working end in the x-y plane, thin along z, like a tool lying on its side.
+inline void arc(Kit& k, V3 c, double r, double a0, double a1, double thick, C col, int seg = 6) {
+    for (int i = 0; i < seg; ++i) {
+        double t0 = a0 + (a1 - a0) * i / seg, t1 = a0 + (a1 - a0) * (i + 1) / seg;
+        k.rod(c + V3{r * std::cos(t0), r * std::sin(t0), 0}, c + V3{r * std::cos(t1), r * std::sin(t1), 0}, thick, col, 8);
+    }
+}
+inline void grip_wrap(Kit& k, double x0, double x1, double r, C c, int bands) {
+    k.tube({x0, 0, 0}, {x1, 0, 0}, r, r, c, 12);
+    for (int i = 0; i < bands; ++i) { double x = x0 + (x1 - x0) * (i + 0.5) / bands; k.tube({x - 0.004, 0, 0}, {x + 0.004, 0, 0}, r * 1.12, r * 1.12, shade(c, 0.75), 12); }
+}
+inline void tool(Kit& k, const std::string& id, int v) {
+    using namespace col;
+    const V3 X{1, 0, 0}, Y{0, 1, 0};
+    if (id == "apoc_pickaxe") {
+        k.tube({-0.36, 0, 0}, {0.3, 0, 0}, 0.017, 0.021, v ? wood : rgb(214, 178, 40), 12);
+        grip_wrap(k, -0.36, -0.2, 0.022, black, 4);
+        k.tube({0.3, -0.035, 0}, {0.3, 0.035, 0}, 0.032, 0.032, dark, 12);   // eye
+        if (v == 0) {   // A: double pick, tips curving back
+            k.tube({0.3, 0.03, 0}, {0.27, 0.16, 0}, 0.024, 0.013, steel, 8); k.tube({0.27, 0.16, 0}, {0.22, 0.24, 0}, 0.013, 0.003, steel, 8);
+            k.tube({0.3, -0.03, 0}, {0.27, -0.16, 0}, 0.024, 0.013, steel, 8); k.tube({0.27, -0.16, 0}, {0.22, -0.24, 0}, 0.013, 0.003, steel, 8);
+        } else {        // B: pick one side, flat mattock blade the other
+            k.tube({0.3, 0.03, 0}, {0.26, 0.2, 0}, 0.024, 0.004, dark, 8);
+            k.obox({0.28, -0.12, 0}, {-0.15, -1, 0}, {0, 0, 1}, {0.1, 0.035, 0.008}, dark);
+            k.obox({0.255, -0.215, 0}, {1, -0.1, 0}, {0, 0, 1}, {0.004, 0.038, 0.004}, steel);   // sharpened edge
+        }
+    } else if (id == "apoc_sledgehammer") {
+        k.tube({-0.42, 0, 0}, {0.32, 0, 0}, 0.019, 0.022, v ? rgb(220, 190, 40) : wood, 12);
+        grip_wrap(k, -0.42, -0.24, 0.024, v ? black : rgb(60, 40, 30), v ? 6 : 0);
+        if (v == 0) {   // A: square head, chamfered faces, wedge
+            k.obox({0.34, 0, 0}, Y, X, {0.075, 0.04, 0.04}, dark);
+            for (int s = -1; s <= 1; s += 2) k.obox({0.34, s * 0.083, 0}, Y, X, {0.008, 0.034, 0.034}, steel);
+        } else {        // B: round drilling hammer head
+            k.tube({0.34, -0.09, 0}, {0.34, 0.09, 0}, 0.045, 0.045, rgb(70, 74, 80), 18);
+            for (int s = -1; s <= 1; s += 2) k.tube({0.34, s * 0.09, 0}, {0.34, s * 0.1, 0}, 0.045, 0.038, steel, 18);
+        }
+    } else if (id == "apoc_chainsaw") {
+        C body = v ? rgb(214, 96, 28) : rgb(224, 190, 30), trim = v ? rgb(240, 240, 236) : dark;
+        k.blob({-0.08, 0.09, 0}, {0.14, 0.085, 0.065}, body, 0, 1, 14);              // engine body
+        k.blob({-0.1, 0.12, 0.0}, {0.07, 0.045, 0.068}, trim, 0, 2, 10);              // top cover
+        k.tube({-0.2, 0.06, 0.07}, {-0.2, 0.06, 0.071}, 0.04, 0.04, black, 14);       // starter
+        arc(k, {-0.12, 0.17, 0}, 0.07, 0.0, MeshBuilder::kPi, 0.012, black);         // rear handle loop
+        arc(k, {0.0, 0.1, 0}, 0.09, -0.3, 1.9, 0.011, black, 8);                     // front wrap handle
+        k.obox({0.25, 0.07, 0}, X, Y, {0.2, 0.03, 0.006}, steel);                     // bar
+        k.tube({0.45, 0.07, -0.006}, {0.45, 0.07, 0.006}, 0.03, 0.03, steel, 14);
+        k.obox({0.25, 0.07, 0}, X, Y, {0.2, 0.033, 0.003}, dark);                      // chain
+    } else if (id == "apoc_wrench_set") {
+        auto spanner = [&](V3 c, double ang, double len, C col) {
+            V3 u{std::cos(ang), std::sin(ang), 0}, n{-u.y, u.x, 0};
+            k.obox(c, u, {0, 0, 1}, {len, 0.011, 0.004}, col);
+            for (int e = -1; e <= 1; e += 2) {
+                V3 h = c + u * (e * (len + 0.018));
+                k.tube(h + V3{0, 0, -0.005}, h + V3{0, 0, 0.005}, 0.022, 0.022, col, 14);
+                for (int s = -1; s <= 1; s += 2) k.obox(h + u * (e * 0.022) + n * (s * 0.014), u, {0, 0, 1}, {0.014, 0.006, 0.005}, col);
+            }
+        };
+        if (v == 0) {   // A: one big adjustable wrench
+            k.obox({-0.06, 0, 0}, X, Y, {0.16, 0.016, 0.006}, steel);
+            k.tube({0.13, 0, -0.008}, {0.13, 0, 0.008}, 0.035, 0.035, steel, 16);
+            k.obox({0.175, 0.028, 0}, X, Y, {0.03, 0.012, 0.009}, steel);          // fixed jaw
+            k.obox({0.17, -0.02, 0}, X, Y, {0.028, 0.01, 0.009}, rgb(130, 134, 140)); // moving jaw
+            k.tube({0.12, -0.03, -0.006}, {0.12, -0.03, 0.006}, 0.008, 0.008, dark, 8);  // worm
+            k.obox({-0.15, 0, 0}, X, Y, {0.07, 0.019, 0.008}, red);
+        } else {        // B: three double open-end spanners, fanned
+            spanner({0, 0, 0}, 0.0, 0.14, steel);
+            spanner({0, 0, 0.012}, 0.25, 0.12, rgb(190, 194, 198));
+            spanner({0, 0, 0.024}, -0.25, 0.1, rgb(150, 154, 160));
+        }
+    } else if (id == "apoc_angle_grinder") {
+        C body = v ? rgb(30, 110, 170) : rgb(210, 60, 40);
+        k.tube({-0.22, 0, 0}, {0.06, 0, 0}, 0.038, 0.046, body, 16);
+        k.tube({-0.25, 0, 0}, {-0.22, 0, 0}, 0.02, 0.038, black, 12);                  // cable end
+        k.obox({0.1, 0.0, 0}, X, Y, {0.05, 0.045, 0.04}, dark);                          // gear head
+        k.tube({0.12, -0.1, 0}, {0.12, -0.045, 0}, 0.008, 0.008, dark, 8);             // spindle
+        k.tube({0.12, -0.1, 0}, {0.12, -0.094, 0}, 0.07, 0.07, steel, 22);             // disc
+        k.tube({0.12, -0.093, 0}, {0.12, -0.04, 0}, 0.075, 0.075, rgb(90, 90, 96), 22, false); // guard
+        k.tube({0.1, 0.04, 0}, {0.1, 0.13, 0}, 0.015, 0.013, black, 10);              // side handle
+        if (v) k.obox({-0.08, 0.045, 0}, X, Y, {0.04, 0.006, 0.012}, black);           // paddle switch
+    } else if (id == "apoc_cutting_torch") {
+        k.tube({-0.22, 0, 0}, {0.04, 0, 0}, 0.016, 0.018, steel, 12);
+        k.obox({0.06, 0.0, 0}, X, Y, {0.025, 0.02, 0.014}, copper);                    // mixer
+        k.tube({0.08, 0, 0}, {0.2, -0.06, 0}, 0.009, 0.005, copper, 8);                // angled tip
+        for (int s = -1; s <= 1; s += 2) k.tube({-0.12, 0.022, s * 0.01}, {-0.12, 0.045, s * 0.01}, 0.009, 0.009, s < 0 ? red : green, 8); // valves
+        k.obox({-0.04, -0.026, 0}, {1, 0.3, 0}, {0, 0, 1}, {0.06, 0.006, 0.008}, steel);  // oxygen lever
+        if (v == 0) {   // A: with hoses running back to a small bottle
+            k.tube({-0.22, 0.0, 0}, {-0.32, -0.04, 0.02}, 0.008, 0.008, red, 6);
+            k.tube({-0.32, -0.04, 0.02}, {-0.36, 0.02, 0.05}, 0.008, 0.008, red, 6);
+            k.tube({-0.42, -0.12, 0.06}, {-0.42, 0.14, 0.06}, 0.05, 0.05, green, 16);
+            k.tube({-0.42, 0.14, 0.06}, {-0.42, 0.18, 0.06}, 0.05, 0.02, green, 16);
+            k.tube({-0.42, 0.18, 0.06}, {-0.42, 0.21, 0.06}, 0.015, 0.015, steel, 8);
+        } else {        // B: a handheld MAP-gas bottle on the handle
+            k.tube({-0.42, 0, 0}, {-0.22, 0, 0}, 0.034, 0.034, yellow, 16);
+            k.tube({-0.22, 0, 0}, {-0.2, 0, 0}, 0.034, 0.018, black, 16);
+        }
+    } else if (id == "apoc_pry_bar") {
+        C c = v ? rgb(40, 70, 150) : red;
+        if (v == 0) {   // A: crowbar, gooseneck claw one end, chisel the other
+            k.tube({-0.36, 0, 0}, {0.26, 0, 0}, 0.013, 0.013, c, 6);
+            arc(k, {0.26, 0.05, 0}, 0.05, -MeshBuilder::kPi / 2, MeshBuilder::kPi * 0.55, 0.013, c, 8);
+            k.tube({0.25, 0.1, 0}, {0.2, 0.085, 0}, 0.013, 0.004, c, 6);
+            k.tube({-0.36, 0, 0}, {-0.42, 0.02, 0}, 0.013, 0.004, c, 6);
+        } else {        // B: flat wonder bar
+            k.obox({0, 0, 0}, X, Y, {0.17, 0.016, 0.004}, c);
+            k.obox({0.19, 0.03, 0}, {0.5, 1, 0}, {0, 0, 1}, {0.04, 0.016, 0.004}, c);
+            k.obox({-0.19, -0.01, 0}, {1, 0.3, 0}, {0, 0, 1}, {0.03, 0.018, 0.003}, steel);
+            k.tube({-0.05, 0, -0.005}, {-0.05, 0, 0.005}, 0.008, 0.008, dark, 8);
+        }
+    } else if (id == "apoc_pipe_club") {
+        C p = v ? rust : rgb(150, 156, 160);
+        k.tube({-0.35, 0, 0}, {0.3, 0, 0}, 0.017, 0.017, p, 12);
+        grip_wrap(k, -0.36, -0.18, 0.021, v ? cloth : black, 5);
+        if (v == 0) {   // A: tee fitting on the end
+            k.tube({0.29, 0, 0}, {0.34, 0, 0}, 0.025, 0.025, dark, 12);
+            k.tube({0.34, -0.05, 0}, {0.34, 0.05, 0}, 0.025, 0.025, dark, 12);
+        } else {        // B: bolts poked through the end
+            k.tube({0.18, 0, 0}, {0.3, 0, 0}, 0.024, 0.024, shade(rust, 0.8), 12);
+            for (int i = 0; i < 5; ++i) { double x = 0.19 + 0.025 * i, a = i * 1.2; k.rod({x, -0.045 * std::cos(a), -0.045 * std::sin(a)}, {x, 0.045 * std::cos(a), 0.045 * std::sin(a)}, 0.005, steel, 6); }
+        }
+    } else if (id == "apoc_spear") {
+        k.tube({-0.7, 0, 0}, {0.5, 0, 0}, 0.016, 0.014, v ? rgb(120, 70, 40) : wood, 10);
+        if (v == 0) {   // A: kitchen knife lashed to a pole
+            k.obox({0.62, 0.005, 0}, {1, 0.02, 0}, {0, 0, 1}, {0.12, 0.016, 0.0025}, steel);
+            k.obox({0.75, 0.003, 0}, {1, -0.25, 0}, {0, 0, 1}, {0.016, 0.01, 0.0025}, steel);
+            for (int i = 0; i < 6; ++i) k.tube({0.42 + 0.017 * i, 0, 0}, {0.43 + 0.017 * i, 0, 0}, 0.019, 0.019, cloth, 8);
+        } else {        // B: sharpened rebar spike set in the shaft
+            k.tube({0.45, 0, 0}, {0.68, 0, 0}, 0.009, 0.009, rust, 8);
+            k.tube({0.68, 0, 0}, {0.78, 0, 0}, 0.009, 0.001, rust, 8);
+            k.tube({0.44, 0, 0}, {0.52, 0, 0}, 0.02, 0.02, dark, 10);
+            grip_wrap(k, -0.2, 0.0, 0.019, red, 4);
+        }
+    } else if (id == "apoc_cleaver") {
+        if (v == 0) {   // A: butcher's cleaver, wood handle, rivets
+            k.obox({-0.17, 0, 0}, X, Y, {0.08, 0.016, 0.012}, wood);
+            for (int i = 0; i < 3; ++i) k.tube({-0.22 + 0.05 * i, 0, -0.013}, {-0.22 + 0.05 * i, 0, 0.013}, 0.005, 0.005, steel, 8);
+            k.obox({0.06, -0.035, 0}, X, Y, {0.15, 0.055, 0.003}, rgb(150, 150, 152));
+            k.obox({0.06, -0.088, 0}, X, Y, {0.15, 0.003, 0.0015}, white);
+            k.tube({0.17, -0.0, -0.004}, {0.17, -0.0, 0.004}, 0.008, 0.008, dark, 8);
+        } else {        // B: machete-style, curved belly, rubber handle
+            k.obox({-0.18, 0, 0}, X, Y, {0.09, 0.016, 0.012}, black);
+            k.obox({0.08, -0.012, 0}, {1, 0.05, 0}, {0, 0, 1}, {0.18, 0.025, 0.0025}, steel);
+            k.obox({0.24, -0.02, 0}, {1, -0.35, 0}, {0, 0, 1}, {0.05, 0.03, 0.0025}, steel);
+            k.obox({0.08, -0.04, 0}, {1, 0.05, 0}, {0, 0, 1}, {0.18, 0.003, 0.0012}, white);
+        }
+    } else if (id == "apoc_pipe_shotgun") {
+        C wd = v ? rgb(80, 58, 38) : wood;
+        k.obox({-0.29, -0.012, 0}, {1, -0.12, 0}, {0, 0, 1}, {0.14, 0.035, 0.02}, wd);   // stock
+        k.obox({-0.12, 0.0, 0}, X, Y, {0.06, 0.02, 0.022}, wd);
+        k.obox({-0.09, -0.05, 0}, {0.35, -1, 0}, {0, 0, 1}, {0.045, 0.013, 0.016}, wd);   // grip
+        arc(k, {-0.05, -0.025, 0}, 0.022, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.003, dark, 5);
+        k.tube({-0.05, -0.01, 0}, {-0.05, -0.03, 0}, 0.003, 0.003, dark, 6);
+        if (v == 0) {   // A: single pipe with a slam-fire cap
+            k.tube({-0.07, 0.03, 0}, {0.5, 0.03, 0}, 0.018, 0.018, steel, 14);
+            k.tube({-0.07, 0.03, 0}, {0.02, 0.03, 0}, 0.024, 0.024, dark, 14);
+        } else {        // B: double pipe, taped, hose-clamped
+            for (int s = -1; s <= 1; s += 2) k.tube({-0.07, 0.03, s * 0.017}, {0.5, 0.03, s * 0.017}, 0.016, 0.016, rust, 14);
+            for (double x : {0.08, 0.3}) k.tube({x, 0.03, 0}, {x + 0.03, 0.03, 0}, 0.036, 0.036, rgb(160, 160, 160), 12);
+        }
+    } else if (id == "apoc_zip_pistol") {
+        k.tube({-0.02, 0.05, 0}, {0.16, 0.05, 0}, 0.011, 0.011, v ? steel : dark, 12);
+        k.obox({-0.04, 0.045, 0}, X, Y, {0.045, 0.02, 0.014}, v ? rgb(90, 90, 96) : rust);
+        k.obox({-0.065, -0.01, 0}, {0.25, -1, 0}, {0, 0, 1}, {0.045, 0.014, 0.015}, v ? black : wood);
+        arc(k, {-0.02, 0.012, 0}, 0.016, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.0025, dark, 5);
+        k.tube({-0.02, 0.025, 0}, {-0.022, 0.006, 0}, 0.003, 0.003, dark, 6);
+        if (v) k.tube({-0.08, 0.07, 0}, {-0.06, 0.07, 0}, 0.006, 0.006, dark, 6);       // hammer
+        else for (int i = 0; i < 3; ++i) k.obox({-0.07 + 0.025 * i, 0.045, 0}, X, Y, {0.006, 0.022, 0.016}, black);  // tape bands
+    } else if (id == "apoc_scrap_rifle") {
+        C wd = v ? rgb(80, 58, 38) : wood;
+        k.obox({-0.38, 0.0, 0}, {1, -0.1, 0}, {0, 0, 1}, {0.15, 0.04, 0.02}, wd);      // stock
+        k.obox({-0.08, 0.02, 0}, X, Y, {0.16, 0.025, 0.022}, v ? olive : dark);            // receiver
+        k.obox({-0.04, -0.035, 0}, {0.3, -1, 0}, {0, 0, 1}, {0.045, 0.013, 0.016}, wd);
+        k.obox({0.04, -0.04, 0}, {0.15, -1, 0}, {0, 0, 1}, {0.05, 0.016, 0.01}, dark);    // magazine
+        k.tube({0.08, 0.025, 0}, {0.6, 0.025, 0}, 0.012, 0.011, steel, 12);
+        k.obox({0.25, 0.01, 0}, X, Y, {0.16, 0.018, 0.022}, wd);                          // handguard
+        k.tube({0.0, 0.035, 0.022}, {0.0, 0.035, 0.05}, 0.005, 0.005, dark, 6);           // bolt handle
+        if (v) { k.tube({-0.1, 0.075, 0}, {0.1, 0.075, 0}, 0.014, 0.014, black, 12); for (double x : {-0.1, 0.1}) k.tube({x, 0.075, 0}, {x + 0.02 * (x > 0 ? 1 : -1), 0.075, 0}, 0.014, 0.02, black, 12); k.tube({-0.05, 0.045, 0}, {-0.05, 0.06, 0}, 0.006, 0.006, dark, 6); k.tube({0.05, 0.045, 0}, {0.05, 0.06, 0}, 0.006, 0.006, dark, 6); }
+        else k.obox({0.58, 0.045, 0}, X, Y, {0.006, 0.01, 0.003}, dark);                  // front sight
+    }
+}
+
+// Second-pass shapes so no two items share a model.
+inline void ibeam(Kit& k, C c) {
+    k.box({-0.2, 0, -0.06}, {0.2, 0.012, 0.06}, c); k.box({-0.2, 0.108, -0.06}, {0.2, 0.12, 0.06}, c);
+    k.box({-0.2, 0.012, -0.007}, {0.2, 0.108, 0.007}, shade(c, 0.9));
+}
+inline void crushed_cans(Kit& k) {
+    using namespace col;
+    const V3 at[5] = {{-0.06, 0.02, 0}, {0.05, 0.02, 0.03}, {0.0, 0.02, -0.06}, {-0.01, 0.06, 0.0}, {0.08, 0.02, -0.04}};
+    for (int i = 0; i < 5; ++i) { V3 a = at[i]; double t = 0.7 * i; V3 d{0.035 * std::cos(t), 0, 0.035 * std::sin(t)};
+        k.tube(a - d, a + d, 0.033, 0.026, i % 2 ? alu : rgb(190, 60, 50), 10); k.tube(a + d, a + d * 1.15, 0.026, 0.02, alu, 10); }
+}
+inline void cable_bundle(Kit& k, C c) {
+    using namespace col;
+    for (int i = 0; i < 3; ++i) k.tube({-0.16, 0.012 + 0.0, -0.016 + 0.016 * i}, {0.16, 0.012, -0.016 + 0.016 * i}, 0.008, 0.008, i == 1 ? black : (i ? c : yellow), 8);
+    for (double x : {-0.08, 0.08}) k.tube({x, 0.012, 0}, {x + 0.012, 0.012, 0}, 0.03, 0.03, black, 10);
+    k.box({0.16, 0.0, -0.02}, {0.2, 0.03, 0.02}, white); for (int i = 0; i < 3; ++i) k.box({0.2, 0.01, -0.012 + 0.012 * i - 0.002}, {0.215, 0.016, -0.012 + 0.012 * i + 0.002}, gold);
+}
+inline void cinder_block(Kit& k) {
+    using namespace col;
+    k.box({-0.2, 0, -0.1}, {0.2, 0.19, 0.1}, concrete);
+    for (double x : {-0.1, 0.1}) k.box({x - 0.07, 0.19, -0.065}, {x + 0.07, 0.1905, 0.065}, shade(concrete, 0.45));
+}
+inline void bottles(Kit& k) {
+    using namespace col;
+    for (int i = 0; i < 4; ++i) { double z = -0.06 + 0.04 * i, x = 0.02 * (i % 2); C c = i % 2 ? rgb(90, 160, 220) : rgb(230, 230, 236);
+        k.tube({x - 0.1, 0.03, z}, {x + 0.06, 0.03, z}, 0.03, 0.03, c, 12); k.tube({x + 0.06, 0.03, z}, {x + 0.1, 0.03, z}, 0.03, 0.012, c, 12); k.tube({x + 0.1, 0.03, z}, {x + 0.115, 0.03, z}, 0.013, 0.013, i % 2 ? white : blue, 8); }
+}
+inline void quart_bottle(Kit& k, C c) {
+    using namespace col;
+    k.box({-0.05, 0, -0.03}, {0.05, 0.2, 0.03}, c);
+    k.tube({0.02, 0.2, 0}, {0.02, 0.235, 0}, 0.018, 0.018, c, 10); k.tube({0.02, 0.235, 0}, {0.02, 0.255, 0}, 0.02, 0.02, black, 10);
+    k.box({-0.051, 0.05, -0.031}, {0.051, 0.13, 0.031}, yellow);
+}
+inline void oiler(Kit& k) {
+    using namespace col;
+    k.tube({0, 0, 0}, {0, 0.03, 0}, 0.07, 0.07, steel, 18); k.tube({0, 0.03, 0}, {0, 0.07, 0}, 0.07, 0.02, rgb(190, 50, 40), 18);
+    k.tube({0, 0.07, 0}, {0.09, 0.25, 0}, 0.012, 0.003, rgb(180, 160, 70), 8);
+}
+inline void jar(Kit& k, C fill) {
+    using namespace col;
+    k.tube({0, 0, 0}, {0, 0.12, 0}, 0.065, 0.065, fill, 16); k.tube({0, 0.12, 0}, {0, 0.17, 0}, 0.065, 0.065, glass, 16);
+    k.tube({0, 0.17, 0}, {0, 0.19, 0}, 0.05, 0.05, gold, 16);
+}
+inline void tap_cup(Kit& k) {
+    using namespace col;
+    k.tube({0, 0, 0}, {0, 0.1, 0}, 0.07, 0.09, rgb(120, 90, 60), 16); k.tube({0, 0.1, 0}, {0, 0.103, 0}, 0.088, 0.088, white, 16);
+    k.box({-0.1, 0.09, -0.01}, {-0.02, 0.1, 0.01}, steel);
+    k.tube({-0.06, 0.1, 0}, {-0.06, 0.07, 0}, 0.005, 0.009, white, 8);
+}
+
+// Builds one design. Returns false for an id with no design (it keeps its stock look).
+inline bool build(MeshBuilder& mb, const std::string& id, int v) {
+    Kit k{mb};
+    using namespace col;
+    v = v ? 1 : 0;
+    if (id == "apoc_log") logs(k, v);
+    else if (id == "apoc_stone") rocks(k, v, stone, stone, false, 1);
+    else if (id == "apoc_iron_ore") rocks(k, v, rgb(110, 96, 88), iron, true, 2);
+    else if (id == "apoc_copper_ore") rocks(k, v, rgb(108, 104, 96), copper_ore, true, 3);
+    else if (id == "apoc_coal") rocks(k, v, coal, rgb(60, 60, 66), v == 1, 4);
+    else if (id == "apoc_sand") sack(k, v, cloth, rgb(110, 90, 60), sand);
+    else if (id == "apoc_crude_oil") can(k, v, black, rgb(90, 90, 90), true);
+    else if (id == "apoc_scrap_metal") scrap(k, v);
+    else if (id == "apoc_latex") { if (v == 0) { k.blob({-0.03, 0.06, 0}, {0.08, 0.06, 0.07}, rgb(236, 228, 200), 0.2, 40, 12); k.blob({0.07, 0.04, 0.03}, {0.045, 0.04, 0.04}, rgb(222, 212, 180), 0.2, 41, 10); } else tap_cup(k); }
+    else if (id == "apoc_cloth") fabric(k, v);
+    else if (id == "apoc_planks") planks(k, v);
+    else if (id == "apoc_charcoal") { if (v == 0) { for (int i = 0; i < 5; ++i) k.rod({-0.12, 0.02 + 0.03 * (i / 3), -0.04 + 0.03 * (i % 3)}, {0.12, 0.02 + 0.03 * (i / 3), -0.035 + 0.03 * (i % 3)}, 0.015, rgb(30, 28, 28), 6); } else sack(k, 0, rgb(40, 40, 40), rgb(160, 50, 30), coal); }
+    else if (id == "apoc_steel") { if (v == 0) ibeam(k, steel); else ingots(k, 1, steel); }
+    else if (id == "apoc_copper") { if (v == 0) ingots(k, 0, copper); else spool(k, 1, copper); }
+    else if (id == "apoc_aluminium") { if (v == 0) crushed_cans(k); else sheets(k, 0, alu, dark); }
+    else if (id == "apoc_glass") { if (v == 0) sheets(k, 0, glass, wood); else { for (int i = 0; i < 3; ++i) { k.tube({-0.07 + 0.07 * i, 0, 0}, {-0.07 + 0.07 * i, 0.14, 0}, 0.03, 0.03, glass, 12); k.tube({-0.07 + 0.07 * i, 0.14, 0}, {-0.07 + 0.07 * i, 0.19, 0}, 0.03, 0.01, glass, 12); } } }
+    else if (id == "apoc_rubber") { if (v == 0) sheets(k, 1, rubber, dark); else { k.tube({0, 0, 0}, {0, 0.08, 0}, 0.16, 0.16, rubber, 22); k.tube({0, -0.001, 0}, {0, 0.081, 0}, 0.1, 0.1, dark, 22); } }
+    else if (id == "apoc_plastic") { if (v == 0) sheets(k, 1, rgb(230, 230, 236), blue); else bottles(k); }
+    else if (id == "apoc_wiring") { if (v == 0) spool(k, 0, red); else cable_bundle(k, red); }
+    else if (id == "apoc_electronics") electronics(k, v);
+    else if (id == "apoc_gunpowder") gunpowder(k, v);
+    else if (id == "apoc_lubricant") { if (v == 0) quart_bottle(k, rgb(30, 80, 160)); else oiler(k); }
+    else if (id == "apoc_petrol") can(k, v, red, yellow, false);
+    else if (id == "apoc_diesel") can(k, v, rgb(222, 184, 30), dark, false);
+    else if (id == "apoc_biofuel") { if (v == 0) jar(k, rgb(150, 190, 60)); else can(k, 1, rgb(130, 170, 60), white, true); }
+    else if (id == "apoc_concrete") { if (v == 0) cinder_block(k); else { k.box({-0.15, 0, -0.07}, {0.15, 0.14, 0.07}, concrete); k.box({-0.15, 0.14, -0.07}, {0.0, 0.28, 0.07}, shade(concrete, 0.93)); } }
+    else if (id == "apoc_military_alloy") military_alloy(k, v);
+    else if (id == "apoc_circuit_core") circuit_core(k, v);
+    else if (id == "apoc_power_cell") power_cell(k, v);
+    else if (id == "apoc_blueprint") blueprint(k, v);
+    else if (id == "apoc_potato") crop(k, v, 0);
+    else if (id == "apoc_corn") crop(k, v, 1);
+    else if (id == "apoc_tomato") crop(k, v, 2);
+    else if (id == "apoc_wheat") crop(k, v, 3);
+    else if (id == "apoc_cooked_meat") meal(k, v, 0);
+    else if (id == "apoc_stew") meal(k, v, 1);
+    else if (id == "apoc_bread") meal(k, v, 2);
+    else if (id == "apoc_clean_water") meal(k, v, 3);
+    else { size_t before = mb.verts.size(); tool(k, id, v); return mb.verts.size() != before; }
+    return !mb.verts.empty();
+}
+}  // namespace anyapocalypse::looks
