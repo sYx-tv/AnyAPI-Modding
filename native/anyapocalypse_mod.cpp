@@ -55,6 +55,7 @@
 #include "anyapocalypse_threat_bindings.h"
 #include "anyapocalypse_drills.h"
 #include "anyapocalypse_drill_mesh.h"
+#include "anyapocalypse_boss_looks.h"
 #include "anyapocalypse_drill_bindings.h"
 #include "steam_messages.h"
 #include "route_cell.h"
@@ -537,6 +538,39 @@ bool write_stock_ports(const std::filesystem::path& game) {
     return true;
 }
 
+// APOC_BOSSES: a boss's own .anim, from the player's own stock zombie look (never shipped): the stock body with the
+// boss's gear (anyapocalypse_boss_looks.h, Nate's picked look) skinned to its bones, scaled to the boss size, written
+// to rom/animations/apoc/<id>.anim (and _lod.anim when the stock look has one). The stock look is the base kind's
+// anim entry named after anyapocalypse::looks::bosses::boss_body (zombie_<letter>), else its first (venom for acid).
+// Returns the path for the definition's "anim" list, or "" (logged) to keep the stock looks.
+std::string write_boss_anim(const std::filesystem::path& game, const L::BossDef& b, const assetjson::Value& anims) {
+    namespace BL = anyapocalypse::looks::bosses;
+    std::string pick;
+    const std::string want = std::string("zombie_") + BL::boss_body(b.id) + ".anim";
+    for (const auto& a : anims.array) {
+        if (a.text.empty()) continue;
+        if (pick.empty()) pick = a.text;
+        if (a.text.size() >= want.size() && a.text.compare(a.text.size() - want.size(), want.size(), want) == 0) { pick = a.text; break; }
+    }
+    if (pick.empty() || pick.size() < 6 || pick.compare(pick.size() - 5, 5, ".anim") != 0 || pick.find("..") != std::string::npos) {
+        log(1, "APOC_BOSS_LOOK id=%s ok=0 reason=no_stock_anim", b.id); return "";
+    }
+    std::string body = read_text(game / L"rom" / wide(pick));
+    std::string lod = read_text(game / L"rom" / wide(pick.substr(0, pick.size() - 5) + "_lod.anim"));
+    BL::BossAnim a = BL::build_boss(b, body, lod);
+    if (!a.error.empty()) { log(1, "APOC_BOSS_LOOK id=%s ok=0 stock=%s reason=%s", b.id, pick.c_str(), a.error.c_str()); return ""; }
+    std::error_code ec;
+    std::filesystem::path dir = game / L"rom" / L"animations" / L"apoc";
+    std::filesystem::create_directories(dir, ec);
+    std::string rel = std::string("animations/apoc/") + b.id + ".anim";
+    if (!write_text(dir / wide(std::string(b.id) + ".anim"), std::string(a.bytes.begin(), a.bytes.end()))) {
+        log(1, "APOC_BOSS_LOOK id=%s ok=0 reason=could_not_write", b.id); return "";
+    }
+    if (!a.lod.empty()) write_text(dir / wide(std::string(b.id) + "_lod.anim"), std::string(a.lod.begin(), a.lod.end()));
+    log(0, "APOC_BOSS_LOOK id=%s ok=1 stock=%s look=%c gear_tris=%zu scale=%.2f lod=%d", b.id, pick.c_str(), 'A' + BL::picked_boss(b.id), a.gear_tris, b.scale, a.lod.empty() ? 0 : 1);
+    return rel;
+}
+
 // Zombie kinds: clones of a stock kind with health, speed and damage scaled. Keys a stock entry leaves out take
 // the game's defaults, so the stock values are read with those defaults (zombie_definitions.schema.md).
 bool write_zombies(const std::filesystem::path& game) {
@@ -563,15 +597,22 @@ bool write_zombies(const std::filesystem::path& game) {
             break;
         }
     }
-    // Bunker bosses (APOC_BOSSES): only once Nate has approved the looks. Never in the natural or room pools
-    // (spawn_probability 0, group size 0, tier -1): the populate hook places them.
+    // Bunker bosses (APOC_BOSSES), once Nate approved the looks (2026-12-09). Never in the natural or room pools
+    // (spawn_probability 0, group size 0, tier -1): the populate hook places them. Each boss's "anim" is its own
+    // .anim (write_boss_anim: the player's stock look with our gear skinned in, scaled); if that fails it keeps the
+    // base kind's stock looks (a plain big zombie, still a working boss).
     if (L::kBossesEnabled) {
-        int bosses = 0;
+        int bosses = 0, looks = 0;
         for (const auto& z : L::kBosses) {
             std::string base_id = std::string("zombie_") + z.base;
             for (const auto& def : root.get("definitions").array) {
                 if (def.kind != 'o' || def.get("id").text != base_id) continue;
                 std::string entry = text.substr(def.begin, def.end - def.begin);
+                std::string anim = write_boss_anim(game, z, def.get("anim"));
+                if (!anim.empty()) {
+                    std::string with = L::clone_entry(entry, {{"anim", "[" + L::quoted(anim) + "]"}});
+                    if (!with.empty()) { entry = with; ++looks; }
+                }
                 char b[12][48];
                 std::snprintf(b[0], 48, "%.4f", z.health);
                 std::snprintf(b[1], 48, "%.4f", z.walk);
@@ -593,7 +634,7 @@ bool write_zombies(const std::filesystem::path& game) {
                 break;
             }
         }
-        log(bosses == L::kBossCount ? 0 : 1, "APOC_BOSSES defs=%d/%d", bosses, L::kBossCount);
+        log(bosses == L::kBossCount && looks == L::kBossCount ? 0 : 1, "APOC_BOSSES defs=%d/%d own_looks=%d", bosses, L::kBossCount, looks);
     }
     // APOC_VAULT: the vault sentries (scaled stock kinds, no new look), only placed by the populate hook.
     int guards = 0;

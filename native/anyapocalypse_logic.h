@@ -1738,7 +1738,7 @@ inline constexpr ZombieVariant kZombies[] = {
 inline constexpr int kZombieCount = int(sizeof(kZombies) / sizeof(kZombies[0]));
 inline constexpr double kBossHealth = 6.0;   // the bunker command centre's guardian (a scaled Armoured)
 
-// ------------------------------------------------------------------ bunker bosses (phase 1: design only)
+// ------------------------------------------------------------------ bunker bosses
 // Nate (2026-12-09): three bosses per bunker, each harder than the last, the hardest in the final room (the one
 // with the self-destruct button), two smaller ones on other random floors or rooms. He approves the looks first, so
 // nothing here spawns or registers while kBossesEnabled is false: no boss zombie definitions are written and the
@@ -1750,7 +1750,7 @@ inline constexpr double kBossHealth = 6.0;   // the bunker command centre's guar
 // completed bunker raises dungeon_manager.m_completed_count (the loot tier). So the boss sets go by bunker id
 // (dungeon_location.m_unique_id, 0..2) with their themes, and every boss gets kBossProgressScale more health and
 // damage per bunker already completed, whatever order the bunkers are done in.
-inline constexpr bool kBossesEnabled = false;   // true only once Nate approves the looks
+inline constexpr bool kBossesEnabled = true;    // Nate picked the looks (2026-12-09; anyapocalypse_boss_mesh.h picked_boss)
 inline constexpr double kBossProgressScale = 0.2;
 enum class BossRole { MiniA, MiniB, Final };
 // Abilities, each built from what the game has (see boss_ability_route for how sure each one is).
@@ -1773,7 +1773,7 @@ struct BossDef {
     double damage;        // attack_damage per hit (basic 0.1)
     double knockback;     // attack_knockback (basic 200, tank 400)
     double jump_force;    // attack_jump_force (default 200)
-    double scale;         // body scale for the client render hook and the capsule (looks: unproven until tested)
+    double scale;         // body size: baked into the boss's own .anim (anyapocalypse_boss_looks.h) and the capsule
     uint8_t eye[3]; double eye_scale;   // eye_shine_color / eye_shine_scale (stock 0: no glow)
     uint32_t abilities;
     double plating;       // AbPlating pool in blood units (0 = none)

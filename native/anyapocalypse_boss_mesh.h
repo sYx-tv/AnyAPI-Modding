@@ -1,591 +1,660 @@
 #pragma once
-// AnyApocalypse bunker boss looks, phase 1 (Nate approves before anything ships): two options (A = 0, B = 1) per
-// boss in L::kBosses, built from simple shapes like the item looks.
+// AnyApocalypse bunker boss looks (Nate picked one of two options per boss, 2026-12-09; picked_boss below).
 //
-// What the game can show (static reading, no game here): a zombie is drawn as ONE skinned stock mesh picked from its
-// definition's anim list (client_scene.actor_zombie.render -> render_util.push_zombie_anim_instance: no tint, no
-// clothing, no wearables). So a boss in game = a stock zombie body (its mesh variant, scaled by a render-transform
-// hook) + our own static meshes drawn on its bones (head, spine_b, the limb bones the definition resolves) through
-// render_util.push_mesh_nodes_vehicle_component (coloured) and the _additive variant (glowing) + the definition's
-// eye shine. Only the GEAR and GLOW meshes here would ship. The BODY is a stand-in for the stock zombie meshes,
-// which are not in the cloud: proportions of an adult zombie (about 1.75 m, hunched), torn shirt and trousers like
-// the stock walker, a swollen bare body for the acid (venom) kind. Units are metres, y up, the boss faces +z.
-// tools/anyapocalypse_boss_preview.cpp writes every look to mesh files for the preview sheets.
+// The boss body is the stock zombie body itself (a copy of the player's own stock .anim, anyapocalypse_boss_anim.h);
+// what is ours is the gear, modelled here against that body: every piece is fitted to the body's measured surface
+// (a Wrap: the body's radius around a bone axis, per height and angle, taken from the stock vertices at start-up) in
+// the rest pose, and bound either rigidly to one bone (helmets, plates, tanks: they do not bend) or to the bones of
+// the nearest body vertex (cloth, straps, hoses: they follow the skin like AnyModelLab's skin_like). The gear is then
+// skinned into the boss's own .anim, so it animates with the body through the game's own zombie pipeline.
+// Glowing parts are bright paint (the zombie pipeline has no additive pass for the body; the eye shine glows).
+// Units are metres, y up, the body faces +z, right_* bones on +x. Budget: under 25k triangles of gear per boss.
+// tools/anyapocalypse_boss_preview.cpp builds every boss for the preview sheets.
 #include "anyapocalypse_item_mesh.h"
 #include "anyapocalypse_logic.h"
+#include "anyapocalypse_boss_anim.h"
+#include <functional>
+#include <map>
 
 namespace anyapocalypse::looks::bosses {
 using anylaser::MeshBuilder;
 namespace L = anyapocalypse::logic;
+namespace A = anyapocalypse::bossanim;
+inline constexpr double kPi = 3.14159265358979323846;
 
-// An ellipsoid with its own axes (u, v, w unit, radii r), optionally only the part with polar angle <= th1 from +v
-// (a dome, closed by a flat cap), with a little wobble for flesh.
-inline void oblob(Kit& k, V3 c, V3 u, V3 v, V3 w, V3 r, C col, double wobble = 0, uint32_t seed = 1, int seg = 14, double th1 = MeshBuilder::kPi) {
-    auto at = [&](int i, int j, V3& p, V3& n) {
-        double th = th1 * i / seg, ph = 2 * MeshBuilder::kPi * j / seg;
-        double dx = std::sin(th) * std::cos(ph), dy = std::cos(th), dz = std::sin(th) * std::sin(ph);
-        uint32_t h = (uint32_t(i) * 73856093u) ^ (uint32_t(j % seg) * 19349663u) ^ (seed * 83492791u);
-        h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-        double f = (i == 0 || (i == seg && th1 >= MeshBuilder::kPi - 1e-6)) ? 1.0 : 1.0 + wobble * ((h % 1000) / 1000.0 - 0.5);
-        p = c + u * (dx * r.x * f) + v * (dy * r.y * f) + w * (dz * r.z * f);
-        n = norm(u * (dx / r.x) + v * (dy / r.y) + w * (dz / r.z));
+// Nate's picks (2026-12-09): Quarantine: The Orderly A, The Incubator B, Mother Culture A. Garrison: Sergeant Rot B,
+// The Breacher A, The Colonel B. Reactor: The Lineman A, The Stoker B, The Core Warden A. 0 = A, 1 = B.
+inline int picked_boss(const std::string& id) {
+    return (id == "apoc_boss_incubator" || id == "apoc_boss_sergeant" || id == "apoc_boss_colonel" || id == "apoc_boss_stoker") ? 1 : 0;
+}
+// The stock body each boss wears: a zombie_<letter> look for the human kinds, the venom zombie for the acid kind
+// (whatever the base definition's anim list names; see anim_for). Picked from the 24 stock looks to suit the gear.
+inline char boss_body(const std::string& id) {
+    if (id == "apoc_boss_orderly") return 'o';     // pale trousers, thin
+    if (id == "apoc_boss_mother") return 'h';      // bald, heavy
+    if (id == "apoc_boss_sergeant") return 'n';    // army green
+    if (id == "apoc_boss_breacher") return 'k';    // dark work clothes
+    if (id == "apoc_boss_colonel") return 'd';     // fatigues
+    if (id == "apoc_boss_lineman") return 'r';     // work shirt and cap
+    if (id == "apoc_boss_warden") return 'q';      // dark overalls
+    return 'a';
+}
+
+// ---------------------------------------------------------------- noise and paint
+inline uint32_t hash3(int x, int y, int z, uint32_t s) {
+    uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z) * 83492791u ^ (s + 1) * 2654435761u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15; return h;
+}
+inline double hrand(int x, int y, int z, uint32_t s) { return (hash3(x, y, z, s) & 0xFFFFFF) / double(0x1000000); }
+inline double vnoise(V3 p, uint32_t s) {
+    int x0 = int(std::floor(p.x)), y0 = int(std::floor(p.y)), z0 = int(std::floor(p.z));
+    double fx = p.x - x0, fy = p.y - y0, fz = p.z - z0;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+    double c[2][2][2];
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 2; ++j) for (int k = 0; k < 2; ++k) c[i][j][k] = hrand(x0 + i, y0 + j, z0 + k, s);
+    auto L1 = [](double a, double b, double t) { return a + (b - a) * t; };
+    return L1(L1(L1(c[0][0][0], c[1][0][0], fx), L1(c[0][1][0], c[1][1][0], fx), fy), L1(L1(c[0][0][1], c[1][0][1], fx), L1(c[0][1][1], c[1][1][1], fx), fy), fz);
+}
+inline double fbm(V3 p, uint32_t s) { return (vnoise(p, s) * 0.55 + vnoise(p * 2.03, s + 7) * 0.3 + vnoise(p * 4.1, s + 13) * 0.15); }
+inline double clamp01(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+inline double smooth(double a, double b, double x) { double t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); }
+inline C mix(C a, C b, double t) {
+    t = clamp01(t);
+    return rgb(int(a.c[0] + (b.c[0] - a.c[0]) * t + 0.5), int(a.c[1] + (b.c[1] - a.c[1]) * t + 0.5), int(a.c[2] + (b.c[2] - a.c[2]) * t + 0.5));
+}
+inline C scale(C a, double f) { return rgb(std::clamp(int(a.c[0] * f), 0, 255), std::clamp(int(a.c[1] * f), 0, 255), std::clamp(int(a.c[2] * f), 0, 255)); }
+
+// Worn paint: a base colour, mottled, worn through to `bare` at the edges and scratches, grimy low down and in
+// noise patches, an optional blood splatter, optional hazard stripes.
+struct Paint {
+    C base, bare = rgb(120, 116, 110), dirt = rgb(46, 38, 30);
+    double mottle = 0.14, wear = 0.3, grime = 0.35, freq = 14;
+    uint32_t seed = 1;
+    C blood = rgb(84, 14, 12); double gore = 0;
+    C stripe = rgb(24, 22, 20); double stripe_w = 0; V3 stripe_dir{0.7, 0.7, 0};
+    C at(V3 p, V3 n, double edge) const {
+        C c = base;
+        if (stripe_w > 0) { double s = dot(p, stripe_dir) / stripe_w; if (s - std::floor(s) < 0.5) c = stripe; }
+        double m = fbm(p * freq, seed);
+        c = scale(c, 1 + mottle * (m - 0.5) * 2);
+        double sc = fbm(p * (freq * 3.1) + V3{3, 1, 2}, seed + 3);
+        double w = clamp01(edge * 0.85 + (sc - 0.62) * 2.2) * wear;
+        if (w > 0.25) c = mix(c, scale(bare, 0.85 + 0.3 * sc), smooth(0.25, 0.6, w));
+        double g = grime * (0.55 * fbm(p * (freq * 0.5) + V3{7, 7, 7}, seed + 5) + 0.45 * clamp01(-n.y * 0.6 + 0.3));
+        c = mix(c, dirt, g);
+        if (gore > 0) { double b = fbm(p * (freq * 0.8) + V3{1, 9, 4}, seed + 11); if (b > 1 - gore * 0.5) c = mix(c, blood, smooth(1 - gore * 0.5, 1 - gore * 0.35, b)); }
+        return c;
+    }
+};
+inline Paint paint(C base, double wear = 0.3, double grime = 0.35, uint32_t seed = 1) { Paint p; p.base = base; p.wear = wear; p.grime = grime; p.seed = seed; p.bare = scale(base, 1.25); return p; }
+inline Paint metal(C base, C bare, double wear = 0.45, double grime = 0.4, uint32_t seed = 1) { Paint p = paint(base, wear, grime, seed); p.bare = bare; return p; }
+inline Paint cloth(C base, double grime = 0.4, uint32_t seed = 1, double gore = 0) { Paint p = paint(base, 0, grime, seed); p.mottle = 0.22; p.freq = 20; p.gore = gore; return p; }
+
+// ---------------------------------------------------------------- the body fit
+// The body's surface around an axis: radius r(t, a) for t in 0..1 along the axis (len metres from o) and the angle a
+// around it (0 = zero, the body's front; +pi/2 = side, cross(ax, zero)).
+struct Wrap {
+    V3 o{0, 0, 0}, ax{0, 1, 0}, zero{0, 0, 1}, side{1, 0, 0};
+    double len = 1;
+    int nt = 0, na = 0;
+    std::vector<double> r;
+    double raw(int it, int ia) const { it = std::clamp(it, 0, nt - 1); ia = ((ia % na) + na) % na; return r[size_t(it * na + ia)]; }
+    double radius(double t, double a) const {
+        if (nt == 0) return 0.05;
+        double ft = std::clamp(t, 0.0, 1.0) * (nt - 1), fa = a / (2 * kPi) * na;
+        int it = int(std::floor(ft)), ia = int(std::floor(fa));
+        double u = ft - it, w = fa - ia;
+        return (raw(it, ia) * (1 - w) + raw(it, ia + 1) * w) * (1 - u) + (raw(it + 1, ia) * (1 - w) + raw(it + 1, ia + 1) * w) * u;
+    }
+    // Rounder than the body: blended toward the mean radius of the ring (helmets, cuffs).
+    double radius_s(double t, double a, double k) const {
+        if (k <= 0) return radius(t, a);
+        double m = 0; for (int i = 0; i < 16; ++i) m += radius(t, i * kPi / 8); m /= 16;
+        return std::max(radius(t, a) * (1 - k) + m * k, radius(t, a) - 0.004);
+    }
+    V3 dir(double a) const { return zero * std::cos(a) + side * std::sin(a); }
+    V3 at(double t, double a, double off, double k = 0) const { return o + ax * (t * len) + dir(a) * (radius_s(t, a, k) + off); }
+    V3 normal(double t, double a, double off, double k = 0) const {
+        const double e = 0.01;
+        V3 pt = at(t + e, a, off, k) - at(t - e, a, off, k), pa = at(t, a + e, off, k) - at(t, a - e, off, k);
+        V3 n = norm(cross(pa, pt));
+        return dot(n, dir(a)) < 0 ? n * -1 : n;
+    }
+    double t_of(V3 p) const { return dot(p - o, ax) / len; }
+};
+
+// The part of a wrap from t = 0 to t1 as a wrap of its own (a hood that ignores spiky hair above t1).
+inline Wrap crop(const Wrap& w, double t1) {
+    Wrap c = w; c.len = w.len * t1;
+    for (int it = 0; it < w.nt; ++it) for (int ia = 0; ia < w.na; ++ia) c.r[size_t(it * w.na + ia)] = w.radius(t1 * it / (w.nt - 1), 2 * kPi * ia / w.na);
+    return c;
+}
+
+struct Fit {
+    V3 j[A::kBoneCount];     // rest-pose bone positions
+    Wrap torso, head, arm[2], fore[2], hand[2], thigh[2], shin[2];   // [0] right (+x), [1] left
+    double top = 1.8;         // highest point of the head
+};
+
+namespace detail {
+inline int dominant(const A::SkinVertex& v) { return int(v.weight[2] >= v.weight[3] ? v.weight[0] : v.weight[1]); }
+inline V3 pos(const A::SkinVertex& v) { return {v.pos[0], v.pos[1], v.pos[2]}; }
+// Measure a Wrap over the vertices `pick` accepts: the largest radius per (t, a) bin, gaps filled, smoothed.
+template <class Pick>
+Wrap measure(const std::vector<A::SkinVertex>& vs, V3 o, V3 ax, double len, V3 front, int nt, int na, Pick pick) {
+    Wrap w; w.o = o; w.ax = norm(ax); w.len = len; w.nt = nt; w.na = na;
+    w.zero = norm(front - w.ax * dot(front, w.ax)); w.side = cross(w.ax, w.zero);
+    std::vector<double> r(size_t(nt * na), -1);
+    for (const auto& v : vs) {
+        if (!pick(v)) continue;
+        V3 p = pos(v) - o;
+        double t = dot(p, w.ax) / len;
+        if (t < -0.5 / (nt - 1) || t > 1 + 0.5 / (nt - 1)) continue;
+        V3 q = p - w.ax * dot(p, w.ax);
+        double rr = std::sqrt(dot(q, q)), a = std::atan2(dot(q, w.side), dot(q, w.zero));
+        int it = std::clamp(int(std::lround(t * (nt - 1))), 0, nt - 1), ia = ((int(std::lround(a / (2 * kPi) * na)) % na) + na) % na;
+        double& c = r[size_t(it * na + ia)];
+        c = std::max(c, rr);
+    }
+    for (int pass = 0; pass < 64; ++pass) {   // fill the gaps from filled neighbours
+        bool any = false;
+        std::vector<double> n = r;
+        for (int it = 0; it < nt; ++it) for (int ia = 0; ia < na; ++ia) {
+            if (r[size_t(it * na + ia)] >= 0) continue;
+            double s = 0; int k = 0;
+            const int d[4][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}};
+            for (auto& dd : d) { int t2 = it + dd[0], a2 = ((ia + dd[1]) % na + na) % na; if (t2 < 0 || t2 >= nt) continue; double x = r[size_t(t2 * na + a2)]; if (x >= 0) { s += x; ++k; } }
+            if (k) n[size_t(it * na + ia)] = s / k; else any = true;
+        }
+        r = n;
+        if (!any) break;
+    }
+    for (double& x : r) if (x < 0) x = 0.05;
+    // Smooth (a plate should not follow every cloth fold) but never sink far under the raw surface.
+    auto blur = [&](const std::vector<double>& in) {
+        std::vector<double> o2(in.size());
+        for (int it = 0; it < nt; ++it) for (int ia = 0; ia < na; ++ia) {
+            double s = 0, k = 0;
+            for (int dt = -1; dt <= 1; ++dt) for (int da = -1; da <= 1; ++da) {
+                int t2 = std::clamp(it + dt, 0, nt - 1), a2 = ((ia + da) % na + na) % na;
+                double wgt = (dt == 0 ? 2 : 1) * (da == 0 ? 2 : 1);
+                s += in[size_t(t2 * na + a2)] * wgt; k += wgt;
+            }
+            o2[size_t(it * na + ia)] = s / k;
+        }
+        return o2;
     };
-    for (int i = 0; i < seg; ++i)
-        for (int j = 0; j < seg; ++j) {
-            V3 p[4], n[4];
-            at(i, j, p[0], n[0]); at(i + 1, j, p[1], n[1]); at(i + 1, j + 1, p[2], n[2]); at(i, j + 1, p[3], n[3]);
-            uint32_t q[4];
-            for (int t = 0; t < 4; ++t) q[t] = k.v(p[t], n[t], col);
-            k.b.tri(q[0], q[2], q[1]); k.b.tri(q[0], q[3], q[2]);
-        }
-    if (th1 < MeshBuilder::kPi - 1e-6) {   // the cap
-        V3 cc = c + v * (std::cos(th1) * r.y), nn = v * -1;
-        uint32_t c0 = k.v(cc, nn, col);
-        for (int j = 0; j < seg; ++j) {
-            V3 p0, p1, n0;
-            at(seg, j, p0, n0); at(seg, j + 1, p1, n0);
-            k.b.tri(c0, k.v(p1, nn, col), k.v(p0, nn, col));
-        }
-    }
+    std::vector<double> s = blur(blur(r));
+    for (size_t i = 0; i < s.size(); ++i) s[i] = std::max(s[i], r[i] - 0.008);
+    w.r = blur(s);
+    return w;
 }
-// A plate (thin oriented ellipsoid) lying on a surface: centre, normal n, along a, half sizes (a, other, thickness).
-inline void plate(Kit& k, V3 c, V3 n, V3 a, double ha, double hb, double t, C col, int seg = 10) {
-    n = norm(n); a = norm(a - n * dot(a, n)); V3 b = cross(n, a);
-    oblob(k, c, a, n, b, {ha, t, hb}, col, 0, 1, seg);
-}
-// A curved armour plate: a slab of a cylinder around `axis` through `c` (radius r, from angle a0 to a1 around the
-// axis measured from `zero`), height h along the axis, thickness t. Closed.
-inline void curved(Kit& k, V3 c, V3 axis, V3 zero, double r, double a0, double a1, double h, double t, C col, int seg = 10) {
-    axis = norm(axis); zero = norm(zero - axis * dot(zero, axis)); V3 side = cross(axis, zero);
-    auto P = [&](double a, double rr, double y) { return c + (zero * std::cos(a) + side * std::sin(a)) * rr + axis * y; };
-    for (int i = 0; i < seg; ++i) {
-        double x0 = a0 + (a1 - a0) * i / seg, x1 = a0 + (a1 - a0) * (i + 1) / seg;
-        V3 n0 = zero * std::cos(x0) + side * std::sin(x0), n1 = zero * std::cos(x1) + side * std::sin(x1);
-        V3 nm = norm(n0 + n1);
-        k.quad(P(x0, r + t, -h), P(x1, r + t, -h), P(x1, r + t, h), P(x0, r + t, h), nm, col);   // outside
-        k.quad(P(x0, r, h), P(x1, r, h), P(x1, r, -h), P(x0, r, -h), nm * -1, shade(col, 0.7));  // inside
-        k.quad(P(x0, r, h), P(x0, r + t, h), P(x1, r + t, h), P(x1, r, h), axis, col);          // top edge
-        k.quad(P(x0, r, -h), P(x1, r, -h), P(x1, r + t, -h), P(x0, r + t, -h), axis * -1, col); // bottom edge
+}  // namespace detail
+
+// The fit of one stock body (bone names already checked by the caller: bone[] maps our ids to the file's).
+inline Fit measure_fit(const A::Anim& a, const int bone[A::kBoneCount]) {
+    Fit f;
+    std::vector<A::Mat34> w = a.rest_world();
+    for (int i = 0; i < A::kBoneCount; ++i) f.j[i] = {w[size_t(bone[i])].m[9], w[size_t(bone[i])].m[10], w[size_t(bone[i])].m[11]};
+    std::vector<int> dom(a.vertices.size());
+    std::vector<int> ours(a.bones.size(), -1);
+    for (int i = 0; i < A::kBoneCount; ++i) ours[size_t(bone[i])] = i;
+    f.top = 0;
+    double hz0 = 1e9, hz1 = -1e9, tz0 = 1e9, tz1 = -1e9;
+    for (const auto& v : a.vertices) {
+        int d = ours[size_t(detail::dominant(v))];
+        if (d == A::kHead) { f.top = std::max(f.top, double(v.pos[1])); hz0 = std::min(hz0, double(v.pos[2])); hz1 = std::max(hz1, double(v.pos[2])); }
+        if ((d == A::kSpineA || d == A::kSpineB) && std::fabs(v.pos[0]) < 0.12) { tz0 = std::min(tz0, double(v.pos[2])); tz1 = std::max(tz1, double(v.pos[2])); }
     }
-    V3 e0 = norm(cross(axis, zero * std::cos(a0) + side * std::sin(a0))), e1 = norm(cross(zero * std::cos(a1) + side * std::sin(a1), axis));
-    k.quad(P(a0, r, -h), P(a0, r + t, -h), P(a0, r + t, h), P(a0, r, h), e0 * -1, col);
-    k.quad(P(a1, r, h), P(a1, r + t, h), P(a1, r + t, -h), P(a1, r, -h), e1 * -1, col);
+    auto D = [&](const A::SkinVertex& v) { return ours[size_t(detail::dominant(v))]; };
+    const V3 front{0, 0, 1};
+    {   // torso: from below the belt to the base of the neck
+        double y0 = f.j[A::kHipRoot].y - 0.13, y1 = f.j[A::kNeck].y + 0.03;
+        V3 o{0, y0, (tz0 + tz1) * 0.5};
+        double sx = std::fabs(f.j[A::kRShoulder].x) + 0.02;
+        f.torso = detail::measure(a.vertices, o, {0, 1, 0}, y1 - y0, front, 18, 28, [&](const A::SkinVertex& v) {
+            int d = D(v);
+            if (d == A::kHipRoot || d == A::kSpineA || d == A::kSpineB || d == A::kNeck) return std::fabs(v.pos[0]) < sx;
+            if (d == A::kRHip || d == A::kLHip) return double(v.pos[1]) > y0 - 0.02;
+            return false;
+        });
+    }
+    {   // head: from the neck to the crown
+        double y0 = f.j[A::kNeck].y - 0.03;
+        V3 o{f.j[A::kHead].x, y0, (hz0 + hz1) * 0.5};
+        f.head = detail::measure(a.vertices, o, {0, 1, 0}, f.top - y0, front, 16, 28, [&](const A::SkinVertex& v) {
+            int d = D(v); return d == A::kHead || (d == A::kNeck && double(v.pos[1]) > y0);
+        });
+    }
+    auto limb = [&](int b0, int b1, double t0, double t1, double extra, std::initializer_list<int> set, int nt) {
+        V3 p0 = f.j[b0], p1 = b1 >= 0 ? f.j[b1] : f.j[b0];
+        V3 d = p1 - p0;
+        if (b1 < 0 || dot(d, d) < 1e-6) { d = f.j[b0] - f.j[b0 - 1]; d = norm(d) * extra; }
+        double L0 = std::sqrt(dot(d, d));
+        V3 ax = norm(d);
+        V3 o = p0 + ax * (t0 * L0);
+        std::vector<int> s(set);
+        return detail::measure(a.vertices, o, ax, (t1 - t0) * L0, front, nt, 20, [&](const A::SkinVertex& v) {
+            int dd = D(v); for (int x : s) if (dd == x) return true; return false;
+        });
+    };
+    for (int i = 0; i < 2; ++i) {
+        int sh = i ? A::kLShoulder : A::kRShoulder, el = sh + 1, ha = sh + 2;
+        int hip = i ? A::kLHip : A::kRHip, kn = hip + 1, ft = hip + 2;
+        f.arm[i] = limb(sh, el, -0.35, 1.0, 0, {sh}, 14);
+        f.fore[i] = limb(el, ha, -0.08, 1.02, 0, {el}, 12);
+        f.hand[i] = limb(ha, -1, 0.0, 1.0, 0.2, {ha}, 10);
+        f.thigh[i] = limb(hip, kn, -0.12, 1.0, 0, {hip}, 14);
+        f.shin[i] = limb(kn, ft, -0.04, 1.0, 0, {kn}, 14);
+    }
+    return f;
 }
 
-// ---------------------------------------------------------------- the stand-in body
-struct BodyStyle {
-    double bulk = 1.0;      // 1 walker, 1.5 tank
-    double gaunt = 0.0;     // 0..1: thinner limbs, ribs
-    bool venom = false;     // the acid kind's swollen bare body
-    C skin = rgb(128, 136, 112), shirt = rgb(92, 84, 74), pants = rgb(52, 58, 70), shoe = rgb(36, 32, 30);
-    int reach = 0;          // arm pose: 0 one arm reaching, 1 both arms low (heavy), 2 both reaching
+// ---------------------------------------------------------------- the gear mesh and its modelling kit
+// Headgear that encloses the head (helmets, hoods) tucks the body's head vertices (hair, ears) under its shell.
+struct Clip { Wrap w; double off = 0, k = 0; std::function<double(double)> tlo; };
+struct Gear {
+    MeshBuilder mb;
+    std::vector<Clip> clips;
+    void clip(const Wrap& w, double off, double k, std::function<double(double)> tlo) { clips.push_back({w, off, k, std::move(tlo)}); }
+    std::vector<int16_t> bone;     // per vertex: one of A::BoneId (rigid) or -1 (weights of the nearest body vertex)
+    std::vector<uint8_t> glow;     // per vertex: bright paint (shown as emissive on the preview sheets)
+    int16_t cur = -1; uint8_t lit = 0;
+    void on(int b) { cur = int16_t(b); }
+    void skin() { cur = -1; }
+    uint32_t v(V3 p, C c) {
+        bone.push_back(cur); glow.push_back(lit);
+        return mb.vertex(p.x, p.y, p.z, 0, 1, 0, c.c);
+    }
+    size_t tris() const { return mb.idx.size() / 3; }
 };
-// Joint positions of the pose (the bones a static mesh would follow in game: head, neck, spine_b, the arms, legs).
-struct Skel {
-    V3 pelvis, belly, chest, neck, head, sh[2], el[2], wr[2], hip[2], kn[2], an[2];
-    V3 up, fwd, right;      // the chest's frame
+
+// One closed (or flat) piece: fixes its winding outward (by signed volume) and gives it smooth normals.
+#ifdef APOC_BOSS_PROFILE
+inline std::map<std::string, size_t>& profile() { static std::map<std::string, size_t> m; return m; }
+#endif
+struct Piece {
+    Gear& g; size_t v0, i0; bool closed; const char* tag;
+    Piece(Gear& gg, bool c = true, const char* t = "other") : g(gg), v0(gg.mb.verts.size()), i0(gg.mb.idx.size()), closed(c), tag(t) {}
+    static V3 P(const anylaser::MeshVertex& v) { return {v.pos[0], v.pos[1], v.pos[2]}; }
+    void finish(V3 hint = {0, 0, 0}) {
+        auto& I = g.mb.idx; auto& Vs = g.mb.verts;
+        // stored game winding is (a, c, b) for our counter-clockwise (a, b, c)
+        double vol = 0; V3 nsum{0, 0, 0};
+        for (size_t k = i0; k + 2 < I.size(); k += 3) {
+            V3 a = P(Vs[I[k]]), b = P(Vs[I[k + 2]]), c = P(Vs[I[k + 1]]);
+            vol += dot(a, cross(b, c)); nsum = nsum + cross(b - a, c - a);
+        }
+        bool flip = closed ? vol < 0 : dot(nsum, hint) < 0;
+        if (flip) for (size_t k = i0; k + 2 < I.size(); k += 3) std::swap(I[k + 1], I[k + 2]);
+        std::vector<V3> acc(Vs.size() - v0, V3{0, 0, 0});
+        for (size_t k = i0; k + 2 < I.size(); k += 3) {
+            V3 a = P(Vs[I[k]]), b = P(Vs[I[k + 2]]), c = P(Vs[I[k + 1]]);
+            V3 n = cross(b - a, c - a);
+            for (int q = 0; q < 3; ++q) acc[I[k + q] - v0] = acc[I[k + q] - v0] + n;
+        }
+#ifdef APOC_BOSS_PROFILE
+        profile()[tag] += (I.size() - i0) / 3;
+#endif
+        for (size_t i = 0; i < acc.size(); ++i) { V3 n = norm(acc[i]); Vs[v0 + i].normal[0] = float(n.x); Vs[v0 + i].normal[1] = float(n.y); Vs[v0 + i].normal[2] = float(n.z); }
+    }
 };
-inline Skel pose(const BodyStyle& s) {
-    Skel k;
-    double bw = s.bulk;
-    double lean = 0.32 + 0.08 * (bw - 1);
-    k.up = norm(V3{0, std::cos(lean), std::sin(lean)});
-    k.fwd = norm(V3{0, -std::sin(lean), std::cos(lean)});
-    k.right = {1, 0, 0};
-    k.pelvis = {0, 0.96 - 0.05 * (bw - 1), 0};
-    k.belly = k.pelvis + k.up * 0.2;
-    k.chest = k.pelvis + k.up * 0.42;
-    k.neck = k.chest + k.up * 0.19 + V3{0, 0, 0.03};
-    k.head = k.neck + V3{0.02, 0.11, 0.09};
-    for (int i = 0; i < 2; ++i) {
-        double sx = i == 0 ? 1 : -1;
-        k.sh[i] = k.chest + V3{sx * 0.19 * (0.8 + 0.2 * bw) * (1 + 0.25 * (bw - 1)), 0.1, -0.01};
-        k.hip[i] = k.pelvis + V3{sx * 0.1 * (0.85 + 0.15 * bw), -0.04, 0};
-    }
-    // Arms: [0] left (+x), [1] right.
-    bool reach_l = s.reach == 2, reach_r = s.reach != 1;
-    k.el[1] = k.sh[1] + (reach_r ? V3{-0.04, -0.08, 0.26} : V3{-0.07, -0.27, 0.06});
-    k.wr[1] = k.el[1] + (reach_r ? V3{0.02, 0.0, 0.27} : V3{-0.01, -0.24, 0.12});
-    k.el[0] = k.sh[0] + (reach_l ? V3{0.04, -0.06, 0.26} : V3{0.06, -0.27, 0.04});
-    k.wr[0] = k.el[0] + (reach_l ? V3{-0.02, 0.03, 0.26} : V3{0.01, -0.24, 0.13});
-    // Legs: left forward, right back on its toes; knees bent.
-    k.kn[0] = k.hip[0] + V3{0.02, -0.44, 0.13};
-    k.an[0] = k.kn[0] + V3{0.0, -0.43, -0.05};
-    k.kn[1] = k.hip[1] + V3{-0.02, -0.44, -0.04};
-    k.an[1] = k.kn[1] + V3{0.0, -0.41, -0.16};
-    return k;
-}
-inline V3 lerp(V3 a, V3 b, double t) { return a + (b - a) * t; }
 
-inline void limb(Kit& k, V3 a, V3 b, double ra, double rb, C col, int seg = 12) {
-    k.tube(a, b, ra, rb, col, seg);
-    k.blob(b, {rb * 1.05, rb * 1.05, rb * 1.05}, col, 0.05, 7, 8);
-}
-inline void hand(Kit& k, V3 wr, V3 dir, V3 side, C skin, double s) {
-    dir = norm(dir); side = norm(side);
-    V3 down = norm(cross(dir, side));
-    V3 palm = wr + dir * (0.05 * s);
-    oblob(k, palm, dir, down, side, {0.05 * s, 0.022 * s, 0.042 * s}, skin, 0.1, 3, 8);
-    for (int f = 0; f < 4; ++f) {   // hooked fingers, clawing
-        V3 base = palm + dir * (0.04 * s) + side * ((f - 1.5) * 0.019 * s);
-        V3 mid = base + dir * (0.035 * s) + down * (0.012 * s);
-        V3 tip = mid + dir * (0.02 * s) + down * (0.03 * s);
-        k.tube(base, mid, 0.0095 * s, 0.008 * s, skin, 6, true);
-        k.tube(mid, tip, 0.008 * s, 0.005 * s, shade(skin, 0.8), 6, true);
-    }
-    V3 tb = palm + side * (-0.04 * s) + dir * (-0.01 * s);
-    k.tube(tb, tb + dir * (0.04 * s) + side * (-0.015 * s) + down * (0.02 * s), 0.01 * s, 0.007 * s, skin, 6, true);
-}
-inline void head(Kit& k, const Skel& sk, const BodyStyle& s, C eye_socket) {
-    V3 hc = sk.head;
-    V3 f = norm(V3{0.05, -0.25, 1}), u = norm(V3{0.08, 1, 0.22}), r = norm(cross(u, f));
-    oblob(k, hc, r, u, f, {0.088, 0.112, 0.102}, s.skin, 0.06, 11, 16);                    // skull
-    oblob(k, hc + u * 0.055 + f * -0.01, r, u, f, {0.083, 0.06, 0.095}, shade(s.skin, 0.62), 0.25, 12, 10, 1.4);   // matted hair
-    V3 jaw = hc + u * -0.085 + f * 0.035 + r * 0.008;
-    oblob(k, jaw, r, norm(u + f * 0.6), f, {0.06, 0.03, 0.055}, shade(s.skin, 0.92), 0.08, 13, 10);   // slack jaw
-    oblob(k, hc + u * -0.06 + f * 0.07, r, u, f, {0.035, 0.022, 0.02}, rgb(40, 14, 14), 0, 1, 8);     // open mouth
-    for (int i = 0; i < 2; ++i) {
-        double sx = i == 0 ? 1 : -1;
-        oblob(k, hc + r * (sx * 0.034) + u * 0.012 + f * 0.082, r, u, f, {0.022, 0.016, 0.012}, eye_socket, 0, 1, 8);   // sockets
-        oblob(k, hc + r * (sx * 0.088) + u * -0.005, r, u, f, {0.012, 0.024, 0.018}, shade(s.skin, 0.85), 0.1, 2, 6);   // ears
-    }
-    oblob(k, hc + u * -0.01 + f * 0.098, r, u, f, {0.012, 0.022, 0.014}, shade(s.skin, 0.9), 0, 1, 6);   // nose
-    limb(k, sk.chest + sk.up * 0.14, sk.neck + V3{0, 0.03, 0.02}, 0.055 * s.bulk, 0.045, s.skin);       // neck
-}
-inline void body(Kit& k, const BodyStyle& s) {
-    Skel sk = pose(s);
-    double bw = s.bulk, g = 1 - 0.3 * s.gaunt;
-    C torso = s.venom ? s.skin : s.shirt;
-    C blood = rgb(70, 18, 16), wound = rgb(120, 40, 36);
-    // Torso: chest, belly and pelvis as flesh/cloth masses along the hunched spine.
-    oblob(k, sk.chest, sk.right, sk.up, sk.fwd, {0.19 * bw * g + 0.02, 0.17, 0.12 * bw * g + 0.01}, torso, 0.05, 21, 16);
-    oblob(k, sk.belly, sk.right, sk.up, sk.fwd, {0.16 * bw * g + 0.02, 0.15, (s.venom ? 0.15 : 0.11) * bw * g}, torso, s.venom ? 0.12 : 0.05, 22, 14);
-    oblob(k, sk.pelvis, sk.right, {0, 1, 0}, {0, 0, 1}, {0.165 * (0.9 + 0.1 * bw), 0.11, 0.11 * (0.9 + 0.1 * bw)}, s.pants, 0.03, 23, 14);
-    for (int i = 0; i < 2; ++i) k.blob(sk.sh[i], {0.075 * bw, 0.07 * bw, 0.075 * bw}, torso, 0.05, 30 + i, 10);
-    if (!s.venom) {
-        // torn shirt: a few ragged strips hanging off the hem, a rip showing the belly, blood down the front
-        const double at[4] = {-0.9, -0.25, 0.4, 1.2}, len[4] = {0.07, 0.11, 0.05, 0.09};
-        for (int i = 0; i < 4; ++i) {
-            double a = at[i];
-            V3 out = sk.fwd * std::cos(a) + sk.right * std::sin(a);
-            V3 c = sk.belly + sk.up * (-0.12 - len[i] * 0.6) + out * (0.15 * bw * g + 0.012);
-            plate(k, c, out, V3{0.15 * std::sin(a * 3), -1, 0}, len[i], 0.022 + 0.008 * (i % 2), 0.006, shade(s.shirt, 0.72), 6);
+// A grid surface P(u, v), u and v in 0..1, closed in u and/or v; colour per point.
+template <class PF, class CF>
+void grid(Gear& g, int nu, int nv, bool cu, bool cv, PF P, CF Col) {
+    int cu_n = cu ? nu : nu + 1, cv_n = cv ? nv : nv + 1;
+    uint32_t base = uint32_t(g.mb.verts.size());
+    for (int j = 0; j < cv_n; ++j)
+        for (int i = 0; i < cu_n; ++i) {
+            double u = double(i) / nu, v = double(j) / nv;
+            V3 p = P(u, v);
+            g.v(p, Col(u, v, p));
         }
-        oblob(k, sk.belly + sk.fwd * (0.1 * bw * g) + sk.right * 0.04 + sk.up * 0.02, sk.right, sk.up, sk.fwd, {0.07, 0.05, 0.03}, s.skin, 0.2, 5, 8);
-        oblob(k, sk.belly + sk.fwd * (0.105 * bw * g) + sk.right * 0.05 + sk.up * 0.02, sk.right, sk.up, sk.fwd, {0.03, 0.02, 0.02}, wound, 0.3, 6, 6);
-        oblob(k, sk.chest + sk.fwd * (0.125 * bw * g) + sk.right * -0.06 + sk.up * -0.02, sk.right, sk.up, sk.fwd, {0.05, 0.11, 0.012}, blood, 0.3, 7, 8);
-    } else {
-        // venom: swollen sores and pustules
-        for (int i = 0; i < 9; ++i) {
-            double a = -1.3 + i * 0.33, y = -0.1 + 0.05 * (i % 4);
-            V3 c = sk.belly + sk.up * y + sk.right * (std::sin(a) * 0.17 * bw) + sk.fwd * (std::cos(a) * 0.14 * bw);
-            k.blob(c, {0.028 + 0.01 * (i % 3), 0.026, 0.028}, i % 3 ? rgb(150, 150, 70) : wound, 0.3, 50 + i, 8);
+    auto id = [&](int i, int j) { return base + uint32_t((j % cv_n) * cu_n + (i % cu_n)); };
+    for (int j = 0; j < nv; ++j)
+        for (int i = 0; i < nu; ++i) {
+            uint32_t a = id(i, j), b = id(i + 1, j), c = id(i + 1, j + 1), d = id(i, j + 1);
+            g.mb.tri(a, b, c); g.mb.tri(a, c, d);
         }
-    }
-    if (s.gaunt > 0.3 && !s.venom)   // ribs through the rip
-        for (int i = 0; i < 3; ++i) {
-            V3 c = sk.chest + sk.fwd * (0.13 * bw) + sk.up * (-0.04 - 0.04 * i) + sk.right * 0.09;
-            k.tube(c + sk.right * -0.04, c + sk.right * 0.04 + sk.fwd * -0.02, 0.008, 0.007, rgb(196, 186, 160), 6);
-        }
-    // Arms: sleeves on the upper arm (torn at the elbow), bare forearm.
-    for (int i = 0; i < 2; ++i) {
-        double ra = 0.062 * bw * g, rf = 0.047 * bw * g;
-        limb(k, sk.sh[i], sk.el[i], ra + (s.venom ? 0 : 0.008), ra * 0.85 + (s.venom ? 0 : 0.008), s.venom ? s.skin : s.shirt);
-        limb(k, sk.el[i], sk.wr[i], rf, rf * 0.75, s.skin);
-        V3 dir = sk.wr[i] - sk.el[i];
-        hand(k, sk.wr[i], dir, cross(dir, V3{0, 1, 0}) * (i == 0 ? -1 : 1), s.skin, 0.95 + 0.2 * (bw - 1));
-    }
-    // Legs: trousers, one leg torn to the shin, shoes.
-    for (int i = 0; i < 2; ++i) {
-        double rt = 0.075 * (0.7 + 0.3 * bw) * g + 0.01, rs = 0.05 * (0.7 + 0.3 * bw) * g + 0.008;
-        limb(k, sk.hip[i], sk.kn[i], rt, rt * 0.78, s.pants);
-        if (i == 1) {
-            limb(k, sk.kn[i], lerp(sk.kn[i], sk.an[i], 0.45), rs + 0.006, rs, s.pants);
-            limb(k, lerp(sk.kn[i], sk.an[i], 0.45), sk.an[i], rs - 0.008, rs * 0.7, s.skin);
-        } else limb(k, sk.kn[i], sk.an[i], rs, rs * 0.85, s.pants);
-        V3 toe = sk.an[i] + V3{0.0, -0.06, 0.12};
-        if (i == 1) toe = sk.an[i] + V3{0.0, -0.09, 0.09};   // on its toes
-        k.tube(sk.an[i] + V3{0, -0.03, -0.03}, toe, 0.045, 0.04, s.shoe, 10);
-    }
-    // mottled skin: bruises and rot on the forearms, a gash on the scalp
-    for (int i = 0; i < 2; ++i)
-        for (int j = 0; j < 3; ++j) {
-            V3 c = lerp(sk.el[i], sk.wr[i], 0.25 + 0.25 * j) + V3{0, 0.036 * bw * g, 0.004 * j};
-            k.blob(c, {0.022, 0.012, 0.026}, j == 1 ? rgb(70, 26, 24) : shade(s.skin, 0.62), 0.3, 200 + i * 7 + j, 6);
-        }
-    head(k, sk, s, rgb(26, 12, 10));
-    k.blob(sk.head + V3{-0.04, 0.09, 0.03}, {0.03, 0.012, 0.045}, rgb(96, 30, 26), 0.3, 222, 8);
 }
 
-// ---------------------------------------------------------------- our gear
-// What would ship: rigid meshes on the head, spine_b (chest), the arm and leg bones. `glow` meshes are drawn
-// additive (bright, unlit) in game; here the preview renders them as emissive.
-struct Look { MeshBuilder body, gear, glow; double scale = 1.0; C eye{}; double eye_scale = 0; };
-
-inline void strap(Kit& k, V3 a, V3 b, V3 n, double w, C col) { V3 d = b - a; plate(k, (a + b) * 0.5, n, d, std::sqrt(dot(d, d)) * 0.5, w, 0.008, col, 6); }
-inline void chain(Kit& k, V3 a, V3 b, int links, C col) {
-    for (int i = 0; i < links; ++i) { V3 c = lerp(a, b, (i + 0.5) / links); k.blob(c, {0.012, 0.018, 0.012}, col, 0, 1, 6); }
+// A frame to build pads on: (x, y) across a surface, h out of it.
+using FrameFn = std::function<V3(double x, double y, double h)>;
+inline FrameFn flat(V3 c, V3 ex, V3 ey) { ex = norm(ex); ey = norm(ey - ex * dot(ey, ex)); V3 n = cross(ex, ey); return [=](double x, double y, double h) { return c + ex * x + ey * y + n * h; }; }
+// Bent around an axis through c + n * -R (a cylinder of radius R): x runs round it.
+inline FrameFn bent(V3 c, V3 ex, V3 ey, double R) {
+    ex = norm(ex); ey = norm(ey - ex * dot(ey, ex)); V3 n = cross(ex, ey);
+    return [=](double x, double y, double h) { double a = x / R; return c + n * -R + (n * std::cos(a) + ex * std::sin(a)) * (R + h) + ey * y; };
 }
-inline void helmet(Kit& k, const Skel& sk, C col, double rim, double r = 1.0) {
-    V3 hc = sk.head + V3{0, 0.03, -0.005};
-    V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), rr = norm(cross(u, f));
-    oblob(k, hc, rr, u, f, V3{0.118, 0.12, 0.13} * r, col, 0, 1, 16, 1.55);
-    if (rim > 0) curved(k, hc + u * -0.01, u, f, 0.125 * r, -3.14, 3.14, 0.008, rim, shade(col, 0.85), 24);
-}
-inline void gas_mask(Kit& k, const Skel& sk, C body, C lens, MeshBuilder* glow_b, C glowc) {
-    V3 hc = sk.head;
-    V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-    oblob(k, hc + f * 0.05 + u * -0.03, r, u, f, {0.08, 0.075, 0.07}, body, 0, 1, 12);
-    k.tube(hc + f * 0.1 + u * -0.07, hc + f * 0.17 + u * -0.1, 0.035, 0.032, shade(body, 0.8), 12);   // filter
-    k.tube(hc + f * 0.17 + u * -0.1, hc + f * 0.18 + u * -0.105, 0.036, 0.036, rgb(70, 72, 70), 12);
-    for (int i = 0; i < 2; ++i) {
-        double sx = i ? -1 : 1;
-        V3 c = hc + r * (sx * 0.035) + u * 0.015 + f * 0.105;
-        k.tube(c - f * 0.01, c + f * 0.006, 0.024, 0.024, rgb(60, 60, 58), 12);
-        if (glow_b) { Kit g{*glow_b}; g.tube(c + f * 0.006, c + f * 0.009, 0.019, 0.019, glowc, 12); }
-        else k.tube(c + f * 0.006, c + f * 0.008, 0.019, 0.019, lens, 12);
-    }
-    curved(k, hc + u * 0.005, norm(u - f * 0.3), f * -1, 0.1, -1.6, 1.6, 0.012, 0.006, rgb(30, 30, 30), 12);   // strap
-}
-inline void glow_vial(Kit& g, Kit& k, V3 a, V3 b, double r, C glass_c, C fluid, C cap) {
-    k.tube(a, a + (b - a) * 0.08, r * 1.1, r * 1.1, cap, 10);
-    k.tube(b - (b - a) * 0.08, b, r * 1.1, r * 1.1, cap, 10);
-    g.tube(a + (b - a) * 0.1, b - (b - a) * 0.1, r * 0.85, r * 0.85, fluid, 10);
-    (void)glass_c;
+// On a body wrap: centred at (tc, ac), x round the body in metres, y along it in metres, h from the offset `off`.
+inline FrameFn on_wrap(const Wrap& w, double tc, double ac, double off, double k = 0) {
+    double rr = std::max(0.03, w.radius_s(tc, ac, k) + off);
+    return [&w, tc, ac, off, rr, k](double x, double y, double h) { return w.at(tc + y / w.len, ac + x / rr, off + h, k); };
 }
 
-// Plate-carrier vest with pouches (soldiers).
-inline void vest(Kit& k, const Skel& sk, double bw, C col, C pouch, bool collar) {
-    V3 c = sk.chest + sk.up * -0.05;
-    curved(k, c, sk.up, sk.fwd, 0.15 * bw + 0.03, -1.25, 1.25, 0.15, 0.03, col, 14);       // front plate
-    curved(k, c, sk.up, sk.fwd * -1, 0.14 * bw + 0.03, -1.1, 1.1, 0.14, 0.025, shade(col, 0.9), 14);   // back
-    for (int i = 0; i < 3; ++i) {
-        V3 p = c + sk.fwd * (0.15 * bw + 0.07) + sk.up * -0.09 + sk.right * ((i - 1) * 0.075);
-        k.obox(p, sk.right, sk.fwd, {0.032, 0.012, 0.05}, pouch);   // magazine pouches
-        k.obox(p + sk.up * 0.05, sk.right, sk.fwd, {0.034, 0.016, 0.008}, shade(pouch, 0.8));
-    }
-    for (int i = 0; i < 2; ++i) {
-        double sx = i ? -1 : 1;
-        strap(k, sk.chest + sk.right * (sx * 0.1) + sk.fwd * (0.13 * bw) + sk.up * 0.1, sk.chest + sk.right * (sx * 0.1) + sk.fwd * (-0.12 * bw) + sk.up * 0.1,
-              sk.up, 0.025, shade(col, 0.8));
-    }
-    if (collar) curved(k, sk.neck + sk.up * -0.03, sk.up, sk.fwd, 0.09, -2.2, 2.2, 0.035, 0.025, shade(col, 0.85), 16);
+// Outlines: a point on the boundary for u in 0..2pi, star-shaped round 0.
+using Outline = std::function<std::pair<double, double>(double u)>;
+inline Outline rrect(double hx, double hy, double n = 5) {
+    return [=](double u) {
+        double c = std::cos(u), s = std::sin(u);
+        double r = std::pow(std::pow(std::fabs(c) / hx, n) + std::pow(std::fabs(s) / hy, n), -1.0 / n);
+        return std::make_pair(c * r, s * r);
+    };
 }
-inline void pauldron(Kit& k, const Skel& sk, int i, double bw, C col, double size = 1.0) {
-    V3 d = norm(V3{i ? -1.0 : 1.0, 0.0, 0.0});
-    V3 down = norm(sk.el[i] - sk.sh[i]);
-    V3 c = sk.sh[i] + V3{0, 0.035, 0} + d * 0.015;
-    V3 axis = norm(V3{0, 1, 0} * 0.8 + d * 0.6);   // tilted out over the shoulder
-    V3 fw = norm(cross(d, axis) * -1);
-    for (int j = 0; j < 3; ++j)   // three overlapping lames down the upper arm
-        oblob(k, c + down * (0.045 * j * size) - axis * (0.01 * j), d, axis, fw, V3{0.085 * bw, 0.06 * bw, 0.095 * bw} * (size * (1.0 - 0.1 * j)),
-              j ? shade(col, 0.85 - 0.05 * j) : col, 0, 1, 14, 1.35);
+// Ragged: the part of the edge facing `toward` (radians) torn by up to `depth` of the radius.
+inline Outline torn(Outline o, double toward, double spread, double depth, uint32_t seed) {
+    return [=](double u) {
+        auto p = o(u);
+        double d = std::fabs(std::remainder(u - toward, 2 * kPi));
+        if (d < spread) {
+            double k = 1 - d / spread;
+            int cell = int(std::floor(u * 9.0));
+            double f = u * 9.0 - cell;
+            double jag = hrand(cell, 0, 0, seed) * (1 - f) + hrand(cell + 1, 0, 0, seed) * f;
+            double tooth = std::fabs(std::remainder(u * 23.0 + hrand(cell, 1, 0, seed), 1.0)) * 2;
+            double s = 1 - depth * k * (0.55 * jag + 0.45 * tooth);
+            p.first *= s; p.second *= s;
+        }
+        return p;
+    };
 }
-inline void bracer(Kit& k, const Skel& sk, int i, double r, C col) {
-    k.tube(lerp(sk.el[i], sk.wr[i], 0.2), lerp(sk.el[i], sk.wr[i], 0.85), r, r * 0.9, col, 12);
-}
-inline void tank_pack(Kit& k, Kit* g, const Skel& sk, double bw, C body, C band, C fluid, int n) {
-    V3 back = sk.chest + sk.fwd * (-(0.13 * bw + 0.08)) + sk.up * -0.02;
-    for (int i = 0; i < n; ++i) {
-        V3 c = back + sk.right * ((i - (n - 1) * 0.5) * 0.11);
-        V3 a = c + sk.up * -0.17, b = c + sk.up * 0.17;
-        if (g && fluid.c[0] + fluid.c[1] + fluid.c[2] > 0) { k.tube(a, a + sk.up * 0.05, 0.055, 0.055, body, 14); k.tube(b - sk.up * 0.05, b, 0.055, 0.045, body, 14);
-            g->tube(a + sk.up * 0.05, b - sk.up * 0.05, 0.05, 0.05, fluid, 14); }
-        else k.tube(a, b, 0.055, 0.05, body, 14);
-        k.tube(c + sk.up * 0.04, c + sk.up * 0.055, 0.058, 0.058, band, 14);
-    }
-    strap(k, back + sk.up * 0.12 + sk.right * -0.13, back + sk.up * 0.12 + sk.right * 0.13, sk.fwd * -1, 0.02, rgb(40, 36, 30));
-}
-
-inline void build_gear(Look& lk, Kit& k, Kit& g, const Skel& sk, const BodyStyle& st, const std::string& id, int v) {
-    using namespace col;
-    double bw = st.bulk;
-    const C olive_d = rgb(78, 84, 56), khaki = rgb(120, 110, 80), steel_d = rgb(98, 102, 106), hazard = rgb(214, 172, 36);
-    const C lead = rgb(84, 88, 92), rustc = rgb(122, 70, 42), leather = rgb(74, 52, 36), canvas = rgb(150, 140, 110);
-    if (id == "apoc_boss_orderly") {
-        if (v == 0) {   // A: a burst straitjacket: buckled straps, cuffs with chain, surgical mask
-            for (int i = 0; i < 3; ++i) {
-                V3 c = sk.chest + sk.up * (0.06 - 0.11 * i);
-                curved(k, c, sk.up, sk.fwd, 0.16 * bw + 0.02 - 0.01 * i, -1.5, 1.5, 0.018, 0.008, white, 14);
-                k.obox(c + sk.fwd * (0.165 * bw + 0.02), sk.right, sk.fwd, {0.02, 0.006, 0.016}, steel);
-            }
-            for (int i = 0; i < 2; ++i) {
-                V3 c = lerp(sk.el[i], sk.wr[i], 0.85);
-                k.tube(c - norm(sk.wr[i] - sk.el[i]) * 0.025, c + norm(sk.wr[i] - sk.el[i]) * 0.025, 0.05, 0.05, rgb(200, 196, 180), 12);
-                chain(k, c + V3{0, -0.04, 0}, c + V3{0.02 * (i ? 1 : -1), -0.22, -0.03}, 7, steel_d);
-            }
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            oblob(k, hc + f * 0.07 + u * -0.055, r, u, f, {0.075, 0.05, 0.045}, rgb(140, 176, 170), 0, 1, 10);   // torn surgical mask
-            curved(k, hc + u * -0.02, norm(u - f * 0.2), f * -1, 0.095, -1.7, 1.7, 0.008, 0.004, white, 12);
-        } else {        // B: a steel bite cage, IV bag on a chest strap (glowing green), syringes in the back
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            for (int i = 0; i < 5; ++i) {
-                double a = -0.9 + 0.45 * i;
-                V3 p0 = hc + u * 0.01 + (f * std::cos(a) + r * std::sin(a)) * 0.115, p1 = hc + u * -0.13 + (f * std::cos(a) + r * std::sin(a)) * 0.095;
-                k.rod(p0, p1, 0.006, steel_d, 6);
-            }
-            curved(k, hc + u * 0.01, u, f, 0.115, -1.0, 1.0, 0.008, 0.006, steel_d, 12);
-            curved(k, hc + u * -0.13, u, f, 0.095, -1.0, 1.0, 0.008, 0.006, steel_d, 12);
-            strap(k, sk.sh[0] + sk.fwd * 0.06, sk.belly + sk.right * -0.15 + sk.fwd * (0.12 * bw), sk.fwd, 0.022, rgb(200, 196, 180));
-            V3 bag = sk.chest + sk.fwd * (0.15 * bw + 0.04) + sk.right * 0.06 + sk.up * -0.02;
-            oblob(g, bag, sk.right, sk.up, sk.fwd, {0.05, 0.075, 0.025}, rgb(120, 255, 90), 0, 1, 10);
-            k.tube(bag + sk.up * -0.075, sk.neck + sk.right * -0.05 + sk.fwd * 0.05, 0.006, 0.006, rgb(190, 220, 200), 6);
-            for (int i = 0; i < 4; ++i) {
-                V3 c = sk.chest + sk.fwd * -(0.12 * bw) + sk.right * (-0.08 + 0.05 * i) + sk.up * (0.03 * (i % 2));
-                V3 d = norm(sk.fwd * -1 + sk.up * 0.4 + sk.right * (0.2 * (i - 1.5)));
-                k.tube(c, c + d * 0.07, 0.009, 0.009, rgb(220, 230, 230), 8);
-                k.rod(c + d * 0.07, c + d * 0.085, 0.012, white, 8);
-                k.rod(c - d * 0.035, c, 0.002, steel, 4);
-            }
+inline Outline poly(std::vector<std::pair<double, double>> pts) {   // a convex-ish polygon, rounded by the bevel
+    return [pts](double u) {
+        double c = std::cos(u), s = std::sin(u), best = 1e9;
+        for (size_t i = 0; i < pts.size(); ++i) {   // ray from 0 against each edge
+            auto a = pts[i], b = pts[(i + 1) % pts.size()];
+            double ex = b.first - a.first, ey = b.second - a.second;
+            double den = c * ey - s * ex;
+            if (std::fabs(den) < 1e-12) continue;
+            double t = (a.first * ey - a.second * ex) / den, q = (a.first * s - a.second * c) / den;
+            if (t > 0 && q >= -1e-9 && q <= 1 + 1e-9) best = std::min(best, t);
         }
-    } else if (id == "apoc_boss_incubator") {
-        if (v == 0) {   // A: glowing egg sacs clustered on the back and shoulder, tendril tubes into the spine
-            for (int i = 0; i < 9; ++i) {
-                V3 c = sk.chest + sk.fwd * -(0.15 * bw + 0.03 * (i % 3)) + sk.right * (-0.1 + 0.03 * i) + sk.up * (0.12 - 0.05 * (i % 4));
-                double r = 0.04 + 0.015 * (i % 3);
-                k.blob(c, {r * 1.08, r * 1.08, r * 1.08}, rgb(110, 120, 60), 0.15, 70 + i, 10);
-                g.blob(c + sk.fwd * -0.012, {r * 0.85, r * 0.85, r * 0.85}, rgb(190, 255, 60), 0, 1, 10);
-            }
-            for (int i = 0; i < 4; ++i) {
-                V3 a = sk.sh[0] + V3{0.02 * i, 0.04, -0.03 * i};
-                k.blob(a, {0.035, 0.035, 0.035}, rgb(110, 120, 60), 0.2, 90 + i, 8);
-                g.blob(a + V3{0.01, 0.01, 0}, {0.026, 0.026, 0.026}, rgb(190, 255, 60), 0, 1, 8);
-            }
-            for (int i = 0; i < 3; ++i) k.tube(sk.chest + sk.fwd * -(0.12 * bw) + sk.up * (0.1 - 0.08 * i), sk.belly + sk.fwd * -(0.14 * bw) + sk.right * (0.05 * (i - 1)), 0.012, 0.008, rgb(90, 60, 50), 8);
-        } else {        // B: a cracked bio-hazard canister on its back, hoses into the chest, a gas mask with green lenses
-            V3 back = sk.chest + sk.fwd * -(0.15 * bw + 0.1);
-            k.tube(back + sk.up * -0.2, back + sk.up * -0.15, 0.1, 0.1, hazard, 18);
-            g.tube(back + sk.up * -0.15, back + sk.up * 0.13, 0.09, 0.09, rgb(160, 255, 60), 18);
-            k.tube(back + sk.up * 0.13, back + sk.up * 0.2, 0.1, 0.085, hazard, 18);
-            for (int i = 0; i < 4; ++i) { double a = i * 1.57 + 0.4; V3 o = (sk.right * std::cos(a) + sk.fwd * std::sin(a)) * 0.095;
-                k.rod(back + sk.up * -0.15 + o, back + sk.up * 0.13 + o, 0.008, steel_d, 6); }
-            for (int i = 0; i < 2; ++i) {
-                V3 s0 = back + sk.up * 0.18 + sk.right * (i ? -0.05 : 0.05);
-                V3 m = sk.sh[i] + V3{0, 0.12, 0};
-                V3 e = sk.chest + sk.fwd * (0.14 * bw) + sk.right * (i ? -0.05 : 0.05);
-                k.tube(s0, m, 0.016, 0.016, rgb(40, 40, 40), 8); k.tube(m, e, 0.016, 0.016, rgb(40, 40, 40), 8);
-            }
-            gas_mask(k, sk, rgb(52, 58, 50), glass, &lk.glow, rgb(170, 255, 70));
-        }
-    } else if (id == "apoc_boss_mother") {
-        if (v == 0) {   // A: a hive of glowing pods along the spine and shoulders, a cracked containment collar
-            for (int i = 0; i < 14; ++i) {
-                double t = i / 13.0;
-                V3 c = lerp(sk.belly, sk.neck, t) + sk.fwd * -(0.15 * bw + 0.04 * std::sin(i * 1.7)) + sk.right * (0.1 * std::sin(i * 2.3));
-                double r = 0.045 + 0.025 * ((i * 7) % 3);
-                k.blob(c, {r * 1.1, r * 1.2, r * 1.1}, rgb(94, 100, 70), 0.2, 100 + i, 10);
-                g.blob(c + sk.fwd * -0.015, {r * 0.8, r * 0.9, r * 0.8}, rgb(140, 255, 70), 0, 1, 10);
-            }
-            for (int i = 0; i < 2; ++i) for (int j = 0; j < 3; ++j) {
-                V3 c = sk.sh[i] + V3{(i ? -1 : 1) * 0.03 * j, 0.06 + 0.02 * j, -0.04 * j};
-                k.blob(c, {0.04, 0.045, 0.04}, rgb(94, 100, 70), 0.2, 130 + j, 8);
-                g.blob(c + V3{0, 0.01, -0.01}, {0.03, 0.034, 0.03}, rgb(140, 255, 70), 0, 1, 8);
-            }
-            curved(k, sk.neck + sk.up * -0.04, sk.up, sk.fwd, 0.1 * bw, -2.4, 1.9, 0.04, 0.02, steel_d, 18);   // the collar, broken open
-            k.obox(sk.neck + sk.up * -0.04 + sk.fwd * (0.1 * bw + 0.02), sk.right, sk.fwd, {0.03, 0.01, 0.03}, red);
-            for (int i = 0; i < 3; ++i) k.tube(sk.chest + sk.fwd * -(0.17 * bw) + sk.right * (0.06 * (i - 1)), sk.pelvis + sk.fwd * -0.35 + V3{0.1 * (i - 1), -0.55, -0.1}, 0.02, 0.006, rgb(80, 54, 46), 8);   // tendrils trailing
-        } else {        // B: the shattered containment tank it broke out of, worn as a cage; a glowing culture core
-            V3 c = sk.chest + sk.up * -0.05;
-            for (int i = 0; i < 2; ++i) curved(k, c + sk.up * (i ? 0.2 : -0.2), sk.up, sk.fwd, 0.2 * bw + 0.05, -3.14, 3.14, 0.02, 0.02, steel_d, 28);
-            for (int i = 0; i < 6; ++i) { double a = i * 1.047; V3 o = (sk.right * std::cos(a) + sk.fwd * std::sin(a)) * (0.2 * bw + 0.06);
-                k.rod(c + o + sk.up * -0.2, c + o + sk.up * (i % 2 ? 0.2 : 0.05), 0.012, steel_d, 8); }
-            for (int i = 0; i < 4; ++i) { double a = i * 1.57 + 0.6; V3 o = (sk.right * std::cos(a) + sk.fwd * std::sin(a)) * (0.2 * bw + 0.06);
-                plate(k, c + o + sk.up * -0.1, o, sk.up, 0.08, 0.05, 0.004, rgb(150, 190, 180), 6); }   // glass shards
-            V3 core = sk.chest + sk.fwd * (0.15 * bw + 0.02) + sk.up * -0.03;
-            g.blob(core, {0.07, 0.07, 0.05}, rgb(150, 255, 80), 0, 1, 12);
-            for (int i = 0; i < 5; ++i) { double a = i * 1.256; k.tube(core + (sk.right * std::cos(a) + sk.up * std::sin(a)) * 0.07, core + (sk.right * std::cos(a) + sk.up * std::sin(a)) * 0.16 + sk.fwd * -0.04, 0.012, 0.007, rgb(80, 54, 46), 8); }
-        }
-    } else if (id == "apoc_boss_sergeant") {
-        if (v == 0) {   // A: steel helmet, plate carrier with pouches, gas mask on the hip
-            helmet(k, sk, olive_d, 0.03);
-            vest(k, sk, bw, olive_d, khaki, false);
-            V3 hp = sk.pelvis + sk.right * 0.17 + V3{0, -0.04, 0.02};
-            oblob(k, hp, sk.right, {0, 1, 0}, {0, 0, 1}, {0.03, 0.06, 0.05}, rgb(60, 66, 56), 0, 1, 10);
-            k.tube(hp + V3{0.0, -0.03, 0.04}, hp + V3{0.0, -0.06, 0.09}, 0.025, 0.025, rgb(70, 72, 70), 10);
-            strap(k, sk.sh[1] + sk.fwd * 0.08, hp + V3{-0.02, 0.05, 0.05}, sk.fwd, 0.015, rgb(40, 40, 36));
-        } else {        // B: riot helmet with a cracked visor, shoulder guards, a riot-shield arm plate
-            helmet(k, sk, rgb(40, 44, 48), 0.0, 1.06);
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1});
-            curved(k, hc + u * -0.005, u, f, 0.13, -1.3, 1.3, 0.07, 0.006, rgb(120, 150, 160), 16);
-            vest(k, sk, bw, rgb(40, 44, 48), rgb(54, 58, 62), true);
-            for (int i = 0; i < 2; ++i) pauldron(k, sk, i, bw, rgb(40, 44, 48), 0.9);
-            V3 a = lerp(sk.el[1], sk.wr[1], 0.5), d = norm(sk.wr[1] - sk.el[1]);
-            plate(k, a + V3{-0.06, 0, 0}, V3{-1, 0, 0.2}, d, 0.24, 0.15, 0.012, rgb(150, 170, 180), 12);   // riot shield strapped on
-            k.obox(a + V3{-0.075, 0.02, 0.04}, d, V3{-1, 0, 0}, {0.08, 0.025, 0.004}, white);
-        }
-    } else if (id == "apoc_boss_breacher") {
-        if (v == 0) {   // A: welded breaching face plate (one slit), heavy plates, a door ram fused to the right arm
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            curved(k, hc + u * -0.01, u, f, 0.12, -1.7, 1.7, 0.13, 0.012, steel_d, 18);
-            oblob(k, hc + u * 0.04, r, u, f, {0.125, 0.11, 0.13}, steel_d, 0, 1, 14, 1.5);
-            g.obox(hc + f * 0.134 + u * 0.015, r, f, {0.07, 0.006, 0.008}, rgb(255, 140, 40));   // the slit shows its eyes
-            for (int i = 0; i < 5; ++i) k.blob(hc + f * 0.125 + u * (-0.1 + 0.05 * i) + r * 0.1, {0.01, 0.01, 0.01}, rustc, 0, 1, 6);
-            vest(k, sk, bw, steel_d, rustc, true);
-            for (int i = 0; i < 2; ++i) pauldron(k, sk, i, bw, steel_d, 1.1);
-            V3 w = sk.wr[1], d = norm(sk.wr[1] - sk.el[1]);
-            k.tube(w - d * 0.05, w + d * 0.4, 0.07, 0.07, rgb(60, 62, 66), 16);   // the ram
-            k.tube(w + d * 0.4, w + d * 0.43, 0.085, 0.085, steel, 16);
-            for (int i = 0; i < 2; ++i) k.tube(w + d * (0.05 + 0.25 * i) + V3{0, 0.08, 0}, w + d * (0.05 + 0.25 * i) + V3{0, 0.12, 0}, 0.015, 0.015, steel_d, 8);
-            k.rod(w + d * 0.05 + V3{0, 0.12, 0}, w + d * 0.3 + V3{0, 0.12, 0}, 0.015, steel_d, 8);
-        } else {        // B: a bomb-disposal suit: huge collar, chest plate, knee plates, visor helmet
-            helmet(k, sk, rgb(70, 80, 60), 0.0, 1.15);
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1});
-            curved(k, hc + u * -0.015, u, f, 0.14, -1.2, 1.2, 0.06, 0.008, rgb(30, 36, 40), 16);
-            curved(k, sk.neck + sk.up * -0.02, sk.up, sk.fwd, 0.13, -3.14, 3.14, 0.06, 0.05, rgb(70, 80, 60), 24);
-            curved(k, sk.chest + sk.up * -0.08, sk.up, sk.fwd, 0.16 * bw + 0.06, -1.1, 1.1, 0.24, 0.05, rgb(84, 94, 72), 14);   // the blast plate
-            for (int i = 0; i < 2; ++i) {
-                pauldron(k, sk, i, bw, rgb(70, 80, 60), 1.2);
-                V3 kn = sk.kn[i] + V3{0, 0, 0.06};
-                oblob(k, kn, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0.075, 0.09, 0.05}, rgb(84, 94, 72), 0, 1, 10);
-                bracer(k, sk, i, 0.07 * bw, rgb(70, 80, 60));
-            }
-        }
-    } else if (id == "apoc_boss_colonel") {
-        if (v == 0) {   // A: officer's peaked cap, heavy plates, epaulettes, a radio pack with a whip antenna
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            oblob(k, hc + u * 0.06, r, u, f, {0.12, 0.06, 0.13}, olive_d, 0, 1, 14);
-            k.tube(hc + u * 0.01, hc + u * 0.06, 0.1, 0.105, rgb(40, 36, 30), 16);
-            plate(k, hc + u * 0.02 + f * 0.11, norm(u + f * 0.3), f, 0.06, 0.09, 0.006, black, 10);
-            k.obox(hc + u * 0.06 + f * 0.11, r, f, {0.02, 0.02, 0.004}, gold);
-            vest(k, sk, bw, olive_d, khaki, true);
-            for (int i = 0; i < 2; ++i) {
-                pauldron(k, sk, i, bw, olive_d, 1.0);
-                for (int j = 0; j < 3; ++j) k.rod(sk.sh[i] + V3{(i ? -1 : 1) * (0.04 + 0.03 * j), 0.08, 0.05}, sk.sh[i] + V3{(i ? -1 : 1) * (0.04 + 0.03 * j), 0.0, 0.08}, 0.006, gold, 6);
-            }
-            for (int j = 0; j < 4; ++j) k.obox(sk.chest + sk.fwd * (0.16 * bw + 0.06) + sk.up * 0.07 + sk.right * (-0.05 + 0.025 * j), sk.right, sk.fwd, {0.01, 0.004, 0.015}, j % 2 ? red : gold);
-            V3 back = sk.chest + sk.fwd * -(0.15 * bw + 0.1);
-            k.obox(back, sk.right, sk.up, {0.13, 0.17, 0.07}, rgb(64, 70, 50));
-            k.obox(back + sk.up * 0.1 + sk.fwd * -0.07, sk.right, sk.up, {0.08, 0.04, 0.01}, rgb(40, 40, 40));
-            g.blob(back + sk.up * 0.1 + sk.fwd * -0.082 + sk.right * 0.05, {0.012, 0.012, 0.008}, rgb(255, 40, 30), 0, 1, 6);
-            k.rod(back + sk.up * 0.17 + sk.right * 0.1, back + sk.up * 0.55 + sk.right * 0.13 + sk.fwd * -0.08, 0.005, rgb(30, 30, 30), 6);
-        } else {        // B: improvised power armour: big pauldrons with rebar spikes, a red-optic visor, a gorget
-            helmet(k, sk, rgb(60, 52, 44), 0.02, 1.08);
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            k.obox(hc + f * 0.12 + u * 0.01, r, f, {0.085, 0.018, 0.012}, rgb(30, 30, 30));
-            for (int i = 0; i < 2; ++i) g.tube(hc + f * 0.128 + u * 0.012 + r * (i ? -0.04 : 0.04), hc + f * 0.136 + u * 0.012 + r * (i ? -0.04 : 0.04), 0.016, 0.016, rgb(255, 40, 30), 10);
-            curved(k, sk.neck + sk.up * -0.03, sk.up, sk.fwd, 0.11, -3.14, 3.14, 0.05, 0.03, rgb(60, 52, 44), 24);
-            vest(k, sk, bw, rgb(60, 52, 44), rustc, false);
-            curved(k, sk.chest, sk.up, sk.fwd, 0.16 * bw + 0.07, -0.8, 0.8, 0.12, 0.03, rgb(80, 70, 58), 12);
-            for (int i = 0; i < 2; ++i) {
-                pauldron(k, sk, i, bw, rgb(60, 52, 44), 1.35);
-                for (int j = 0; j < 3; ++j) { V3 b0 = sk.sh[i] + V3{(i ? -1 : 1) * (0.04 + 0.04 * j), 0.1, -0.04 + 0.04 * j};
-                    k.tube(b0, b0 + V3{(i ? -1 : 1) * 0.05, 0.18 - 0.03 * j, -0.02}, 0.012, 0.003, rustc, 6); }
-                bracer(k, sk, i, 0.062 * bw, rgb(60, 52, 44));
-            }
-        }
-    } else if (id == "apoc_boss_lineman") {
-        if (v == 0) {   // A: hard hat with a working lamp, coiled cable over the shoulder, tool belt, rubber gloves
-            helmet(k, sk, hazard, 0.025, 1.0);
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1});
-            k.tube(hc + u * 0.08 + f * 0.11, hc + u * 0.08 + f * 0.14, 0.025, 0.025, rgb(40, 40, 40), 10);
-            g.tube(hc + u * 0.08 + f * 0.14, hc + u * 0.08 + f * 0.145, 0.02, 0.02, rgb(255, 240, 200), 10);
-            for (int i = 0; i < 4; ++i) curved(k, sk.chest + sk.up * 0.02, norm(sk.right * 0.7 + sk.up * 0.7), sk.fwd,
-                                             0.215 * bw + 0.012 * i, -3.14, 3.14, 0.008, 0.012, i % 2 ? rgb(30, 30, 30) : rgb(170, 60, 30), 24);
-            curved(k, sk.pelvis + V3{0, 0.06, 0}, {0, 1, 0}, {0, 0, 1}, 0.16 * (0.9 + 0.1 * bw) + 0.01, -3.14, 3.14, 0.025, 0.012, leather, 24);
-            for (int i = 0; i < 3; ++i) k.obox(sk.pelvis + V3{0.15 - 0.04 * i, 0.03, 0.1 - 0.03 * i}, {1, 0, 0}, {0, 0, 1}, {0.025, 0.018, 0.04}, shade(leather, 0.85));
-            k.rod(sk.pelvis + V3{-0.16, 0.06, 0.05}, sk.pelvis + V3{-0.17, -0.16, 0.08}, 0.012, steel, 8);   // a wrench
-            for (int i = 0; i < 2; ++i) k.tube(lerp(sk.el[i], sk.wr[i], 0.55), sk.wr[i] + norm(sk.wr[i] - sk.el[i]) * 0.03, 0.05, 0.055, rgb(190, 60, 40), 12);
-        } else {        // B: climbing harness, welding goggles, a live cable wrapped round the left arm, arcing blue
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            for (int i = 0; i < 2; ++i) { V3 c = hc + r * (i ? -0.036 : 0.036) + u * 0.02 + f * 0.1;
-                k.tube(c - f * 0.01, c + f * 0.02, 0.025, 0.025, rgb(40, 40, 40), 12); g.tube(c + f * 0.02, c + f * 0.023, 0.02, 0.02, rgb(120, 200, 255), 12); }
-            curved(k, hc + u * 0.02, u, f * -1, 0.098, -1.8, 1.8, 0.01, 0.005, rgb(30, 30, 30), 12);
-            for (int i = 0; i < 2; ++i) strap(k, sk.sh[i] + sk.fwd * 0.07, sk.hip[i] + sk.fwd * 0.1 + V3{0, 0.05, 0}, sk.fwd, 0.022, hazard);
-            curved(k, sk.pelvis + V3{0, 0.04, 0}, {0, 1, 0}, {0, 0, 1}, 0.17, -3.14, 3.14, 0.03, 0.012, hazard, 24);
-            k.tube(sk.pelvis + V3{0.0, 0.0, 0.17}, sk.pelvis + V3{0.0, -0.05, 0.19}, 0.025, 0.025, steel, 10);   // a carabiner
-            V3 a = sk.el[0], b = sk.wr[0];
-            for (int i = 0; i < 6; ++i) { V3 c = lerp(a, b, 0.1 + 0.14 * i);
-                curved(k, c, norm(b - a), {0, 1, 0}, 0.05, -3.14, 3.14, 0.008, 0.01, rgb(30, 30, 30), 14); }
-            k.tube(b, b + V3{0.03, -0.25, 0.05}, 0.01, 0.01, rgb(30, 30, 30), 8);
-            for (int i = 0; i < 5; ++i) { V3 p = b + V3{0.03, -0.25, 0.05} + V3{0.02 * std::sin(i * 2.1), -0.025 * i, 0.02 * std::cos(i * 1.3)};
-                g.rod(p, p + V3{0.02 * std::cos(i * 1.9), -0.03, 0.015}, 0.005, rgb(140, 200, 255), 5); }
-        }
-    } else if (id == "apoc_boss_stoker") {
-        if (v == 0) {   // A: welding mask, a scorched leather apron of plates, embers glowing in the chest cracks
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            curved(k, hc + u * -0.02 + f * 0.01, u, f, 0.115, -1.4, 1.4, 0.12, 0.01, rgb(40, 40, 40), 16);
-            g.obox(hc + f * 0.128 + u * 0.01, r, f, {0.05, 0.02, 0.003}, rgb(255, 150, 40));
-            curved(k, sk.belly + sk.up * -0.05, sk.up, sk.fwd, 0.17 * bw + 0.02, -1.0, 1.0, 0.27, 0.014, leather, 14);   // apron
-            for (int i = 0; i < 4; ++i) k.obox(sk.belly + sk.fwd * (0.18 * bw + 0.01) + sk.up * (0.15 - 0.1 * i), sk.right, sk.fwd, {0.12 * bw, 0.006, 0.035}, steel_d);
-            for (int i = 0; i < 7; ++i) { V3 c = sk.chest + sk.fwd * (0.12 * bw) + sk.right * (-0.12 + 0.04 * i) + sk.up * (0.08 - 0.03 * (i % 3));
-                plate(g, c, sk.fwd, sk.up + sk.right * (0.5 * ((i % 2) * 2 - 1)), 0.03, 0.006, 0.004, rgb(255, 120, 30), 6); }
-            bracer(k, sk, 1, 0.065 * bw, rgb(150, 150, 150));
-            plate(k, lerp(sk.el[1], sk.wr[1], 0.5) + V3{-0.07, 0, 0}, V3{-1, 0, 0.3}, sk.wr[1] - sk.el[1], 0.17, 0.11, 0.01, rgb(190, 190, 184), 10);   // heat shield
-        } else {        // B: breathing tanks on its back, a heat-suit hood, a glowing furnace grate in its chest
-            tank_pack(k, &g, sk, bw, rgb(160, 50, 30), steel, rgb(0, 0, 0), 2);
-            helmet(k, sk, rgb(200, 196, 180), 0.0, 1.12);
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1});
-            curved(k, hc + u * -0.01, u, f, 0.135, -1.0, 1.0, 0.05, 0.006, rgb(200, 150, 60), 14);   // gold visor
-            curved(k, sk.neck + sk.up * -0.05, sk.up, sk.fwd, 0.13, -3.14, 3.14, 0.06, 0.012, rgb(200, 196, 180), 24);
-            V3 grate = sk.chest + sk.fwd * (0.13 * bw + 0.02) + sk.up * -0.04;
-            plate(g, grate - sk.fwd * 0.01, sk.fwd, sk.up, 0.1, 0.09, 0.01, rgb(255, 110, 20), 10);
-            for (int i = 0; i < 5; ++i) k.obox(grate + sk.up * (-0.08 + 0.04 * i) + sk.fwd * 0.012, sk.right, sk.fwd, {0.1, 0.006, 0.007}, rgb(40, 38, 36));
-            for (int i = 0; i < 2; ++i) k.tube(sk.chest + sk.fwd * -(0.13 * bw + 0.06) + sk.up * 0.17 + sk.right * (i ? -0.06 : 0.06), sk.head + V3{(i ? -0.05 : 0.05), -0.08, -0.03}, 0.014, 0.014, rgb(40, 40, 40), 8);
-        }
-    } else if (id == "apoc_boss_warden") {
-        if (v == 0) {   // A: lead shielding plates bolted on, a reactor core in its chest, conduits to a finned pack
-            V3 core = sk.chest + sk.fwd * (0.15 * bw + 0.03) + sk.up * -0.02;
-            curved(k, sk.chest + sk.up * -0.05, sk.up, sk.fwd, 0.16 * bw + 0.04, -1.3, -0.35, 0.18, 0.04, lead, 8);
-            curved(k, sk.chest + sk.up * -0.05, sk.up, sk.fwd, 0.16 * bw + 0.04, 0.35, 1.3, 0.18, 0.04, lead, 8);
-            k.tube(core - sk.fwd * 0.04, core + sk.fwd * 0.02, 0.085, 0.085, steel_d, 18);
-            g.tube(core + sk.fwd * 0.02, core + sk.fwd * 0.045, 0.065, 0.06, rgb(120, 240, 255), 18);
-            for (int i = 0; i < 6; ++i) { double a = i * 1.047; k.blob(core + (sk.right * std::cos(a) + sk.up * std::sin(a)) * 0.075 + sk.fwd * 0.025, {0.011, 0.011, 0.011}, steel, 0, 1, 6); }
-            for (int i = 0; i < 2; ++i) pauldron(k, sk, i, bw, lead, 1.2);
-            V3 back = sk.chest + sk.fwd * -(0.15 * bw + 0.1);
-            k.obox(back, sk.right, sk.up, {0.16, 0.2, 0.08}, rgb(70, 74, 78));
-            for (int i = 0; i < 6; ++i) k.obox(back + sk.fwd * -0.09 + sk.up * (-0.15 + 0.06 * i), sk.right, sk.up, {0.15, 0.006, 0.02}, steel);
-            for (int i = 0; i < 2; ++i) { V3 s0 = back + sk.up * 0.18 + sk.right * (i ? -0.1 : 0.1);
-                k.tube(s0, sk.sh[i] + V3{0, 0.14, -0.02}, 0.022, 0.022, rgb(40, 40, 40), 8);
-                k.tube(sk.sh[i] + V3{0, 0.14, -0.02}, core + sk.right * (i ? -0.08 : 0.08), 0.022, 0.022, rgb(40, 40, 40), 8); }
-            for (int i = 0; i < 2; ++i) bracer(k, sk, i, 0.07 * bw, lead);
-        } else {        // B: a sealed radiation helmet, control rods glowing on its back, hazard-striped plates
-            V3 hc = sk.head; V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-            oblob(k, hc + u * 0.01, r, u, f, {0.14, 0.15, 0.15}, rgb(150, 148, 126), 0, 1, 16);
-            curved(k, hc + u * 0.02, u, f, 0.142, -0.9, 0.9, 0.04, 0.008, rgb(30, 34, 38), 14);
-            g.obox(hc + f * 0.152 + u * 0.02, r, f, {0.075, 0.004, 0.012}, rgb(130, 240, 255));
-            curved(k, sk.neck + sk.up * -0.03, sk.up, sk.fwd, 0.13, -3.14, 3.14, 0.05, 0.03, steel_d, 24);
-            curved(k, sk.chest + sk.up * -0.05, sk.up, sk.fwd, 0.16 * bw + 0.05, -1.0, 1.0, 0.2, 0.04, hazard, 14);
-            for (int i = 0; i < 4; ++i) k.obox(sk.chest + sk.fwd * (0.16 * bw + 0.09) + sk.up * (0.07 - 0.08 * i) + sk.right * (0.03 * i - 0.05), norm(sk.right + sk.up), sk.fwd, {0.07, 0.016, 0.006}, black);   // hazard stripes
-            for (int i = 0; i < 2; ++i) pauldron(k, sk, i, bw, hazard, 1.25);
-            V3 back = sk.chest + sk.fwd * -(0.15 * bw + 0.06);
-            k.obox(back + sk.up * -0.08, sk.right, sk.up, {0.15, 0.06, 0.06}, steel_d);
-            for (int i = 0; i < 4; ++i) { V3 b0 = back + sk.up * -0.04 + sk.right * (-0.135 + 0.09 * i) + sk.fwd * (-0.02 * (i % 2));
-                k.tube(b0, b0 + sk.up * 0.05, 0.025, 0.025, steel_d, 10);
-                g.tube(b0 + sk.up * 0.05, b0 + sk.up * (0.32 + 0.07 * (i % 2)), 0.013, 0.013, rgb(110, 220, 255), 10);
-                k.tube(b0 + sk.up * (0.32 + 0.07 * (i % 2)), b0 + sk.up * (0.35 + 0.07 * (i % 2)), 0.02, 0.016, steel_d, 10); }
-            for (int i = 0; i < 2; ++i) bracer(k, sk, i, 0.072 * bw, hazard);
-        }
-    }
-    (void)lk;
+        if (best > 1e8) best = 0.01;
+        return std::make_pair(c * best, s * best);
+    };
 }
 
-// The body style each boss would use (which stock body variant it would pick), and the whole look.
-inline BodyStyle style_of(const L::BossDef& b, int v) {
-    BodyStyle s;
-    std::string base = b.base;
-    if (base == "tank") { s.bulk = 1.5; s.reach = 1; s.skin = rgb(116, 118, 100); s.shirt = rgb(70, 66, 60); s.pants = rgb(44, 46, 50); }
-    else if (base == "fast") { s.bulk = 0.92; s.gaunt = 0.7; s.reach = 2; s.skin = rgb(150, 150, 128); s.shirt = rgb(176, 172, 160); s.pants = rgb(60, 66, 76); }
-    else if (base == "acid") { s.bulk = 1.25; s.venom = true; s.reach = 0; s.skin = rgb(132, 136, 90); s.pants = rgb(58, 52, 44); }
-    else { s.bulk = 1.08; s.reach = 0; }
-    if (b.bunker == 1) { s.shirt = rgb(104, 98, 82); s.pants = rgb(66, 68, 62); }          // garrison: old fatigues
-    if (b.bunker == 2) { s.shirt = rgb(48, 64, 96); s.pants = rgb(46, 52, 66); }          // reactor: overalls
-    if (std::string(b.id) == "apoc_boss_orderly") s.shirt = rgb(150, 182, 172);           // scrubs
-    (void)v;
-    return s;
+// A pad: a plate of thickness th with a rounded rim (bevel metres) over the outline on a frame; dent(x, y) pushes
+// the outer face in. Plates, straps of a set shape, patches, masks, aprons.
+inline void pad(Gear& g, const FrameFn& F, const Outline& O, double th, double bevel, const Paint& pt,
+                std::function<double(double, double)> dent = nullptr, int nu = 28) {
+    Piece pc(g, true, "pad");
+    // rows: s (fraction of the outline radius) and h, from the top centre round the rim to the bottom centre
+    double rmean = 0; for (int i = 0; i < 8; ++i) { auto p = O(i * kPi / 4); rmean += std::sqrt(p.first * p.first + p.second * p.second); } rmean /= 8;
+    double b = std::clamp(bevel / std::max(rmean, 1e-3), 0.02, 0.45);
+    std::vector<std::pair<double, double>> rows = {{0, th}, {0.4, th}, {0.75, th}, {1 - b, th}};
+    for (int k = 1; k <= 3; ++k) { double a = k * kPi / 4; rows.push_back({1 - b + b * std::sin(a), th * 0.5 + th * 0.5 * std::cos(a)}); }
+    rows.push_back({1 - b, 0}); rows.push_back({0, 0});
+    int nv = int(rows.size()) - 1;
+    grid(g, nu, nv, true, false,
+         [&](double u, double v) {
+             auto& r = rows[size_t(std::lround(v * nv))];
+             auto p = O(u * 2 * kPi);
+             double x = p.first * r.first, y = p.second * r.first, h = r.second;
+             if (dent && h > th * 0.5) h -= dent(x, y);
+             return F(x, y, h);
+         },
+         [&](double u, double v, V3 p) {
+             auto& r = rows[size_t(std::lround(v * nv))];
+             double edge = r.second > 0 && r.first < 1 - b + 1e-9 ? smooth(0.6, 1.0, r.first / (1 - b + 1e-9)) * 0.6 : 1.0;
+             V3 n = norm(F(0, 0, 1) - F(0, 0, 0));
+             (void)u; return pt.at(p, n, edge);
+         });
+    pc.finish();
 }
-inline void build(Look& out, const L::BossDef& b, int v) {
-    BodyStyle st = style_of(b, v);
-    Skel sk = pose(st);
-    Kit kb{out.body}, kg{out.gear}, kl{out.glow};
-    body(kb, st);
-    build_gear(out, kg, kl, sk, st, b.id, v ? 1 : 0);
-    out.scale = b.scale;
-    out.eye = rgb(b.eye[0], b.eye[1], b.eye[2]);
-    out.eye_scale = b.eye_scale;
-    // The eye shine (definition fields): two small glints in the sockets, drawn by the game at night.
-    V3 u = norm(V3{0.08, 1, 0.22}), f = norm(V3{0.05, -0.25, 1}), r = norm(cross(u, f));
-    for (int i = 0; i < 2; ++i) kl.blob(sk.head + r * ((i ? -1 : 1) * 0.034) + u * 0.012 + f * 0.088, {0.009, 0.007, 0.006}, out.eye, 0, 1, 6);
-    for (MeshBuilder* m : {&out.body, &out.gear, &out.glow})
-        for (auto& q : m->verts) for (int j = 0; j < 3; ++j) q.pos[j] = float(q.pos[j] * b.scale);
+
+// A shell round a wrap from tlo(a) to thi(a) (whole way round), thickness th, rolled rims; dome closes it over the
+// top of the wrap instead (helmets, hoods). k rounds it toward a circle; dent(t, a) pushes the outer face in.
+inline void band(Gear& g, const Wrap& w, std::function<double(double)> tlo, std::function<double(double)> thi, double off, double th,
+                 const Paint& pt, double k = 0, int nu = 32, bool dome = false, std::function<double(double, double)> dent = nullptr) {
+    Piece pc(g, true, "band");
+    struct Row { double f, h, dt; int pole; };   // f: 0 = tlo .. 1 = thi; dt: rim bulge in metres along the axis
+    std::vector<Row> rows;
+    const int nr = 5;
+    for (int i = 0; i <= nr; ++i) rows.push_back({double(i) / nr, th, 0, 0});
+    if (dome) { rows.push_back({1, th, 0, 1}); rows.push_back({1, 0, 0, 2}); }
+    else for (int q = 1; q <= 3; ++q) { double a = q * kPi / 4; rows.push_back({1, th * 0.5 + th * 0.5 * std::cos(a), std::sin(a) * th * 0.5, 0}); }
+    for (int i = 2; i >= 0; --i) rows.push_back({i / 2.0, 0, 0, 0});
+    for (int q = 1; q <= 3; ++q) { double a = q * kPi / 4; rows.push_back({0, th * 0.5 - th * 0.5 * std::cos(a), -std::sin(a) * th * 0.5, 0}); }
+    int nv = int(rows.size());
+    grid(g, nu, nv, true, true,
+         [&](double u, double v) {
+             const Row& r = rows[size_t(std::lround(v * nv)) % rows.size()];
+             double a = u * 2 * kPi;
+             if (r.pole) return w.o + w.ax * (w.len + off + r.h + 0.004);
+             double t0 = tlo(a), t1 = dome ? 1.0 : thi(a);
+             double t = t0 + (t1 - t0) * r.f + r.dt / w.len, h = r.h;
+             if (dent && h >= th) h -= dent(t, a);
+             return w.at(t, a, off + h, k);
+         },
+         [&](double u, double v, V3 p) {
+             const Row& r = rows[size_t(std::lround(v * nv)) % rows.size()];
+             double edge = r.h >= th ? (r.f < 0.12 || (r.f > 0.88 && !dome) ? 0.6 : 0.0) : 1.0;
+             return pt.at(p, w.dir(u * 2 * kPi), edge);
+         });
+    pc.finish();
+}
+
+// A tube swept along a smooth path (Catmull-Rom through pts), radius r(s) for s in 0..1 along it; a rounded-rect
+// profile (hw x hh) turned so its hh side faces `up(s)` when given (straps on a body), else round. Closed paths make
+// rings (rims, belts, chain links).
+struct Sweep {
+    std::vector<V3> pts; bool closed = false;
+    std::function<double(double)> r;            // radius (round) or scale (rect)
+    double hw = 0, hh = 0, n = 6;               // rect profile half sizes (0 = round)
+    std::function<V3(double)> up;               // profile orientation (rect)
+    int sides = 10, samples = 0;
+    bool caps = true;
+};
+inline V3 catmull(const std::vector<V3>& p, bool closed, double s) {
+    int n = int(p.size());
+    int segs = closed ? n : n - 1;
+    double f = std::clamp(s, 0.0, 1.0) * segs;
+    int i = std::min(int(f), segs - 1); double t = f - i;
+    auto P = [&](int k) { return closed ? p[size_t(((k % n) + n) % n)] : (k < 0 ? p[0] * 2 - p[1] : k >= n ? p[size_t(n - 1)] * 2 - p[size_t(n - 2)] : p[size_t(k)]); };
+    V3 p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+    double t2 = t * t, t3 = t2 * t;
+    return (p1 * 2 + (p2 - p0) * t + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * t2 + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * 0.5;
+}
+inline void sweep(Gear& g, const Sweep& sw, const Paint& pt) {
+    if (sw.pts.size() < 2) return;
+    Piece pc(g, true, "sweep");
+    double length = 0;
+    for (int i = 0; i < 64; ++i) { V3 d = catmull(sw.pts, sw.closed, (i + 1) / 64.0) - catmull(sw.pts, sw.closed, i / 64.0); length += std::sqrt(dot(d, d)); }
+    int ns = sw.samples ? sw.samples : std::clamp(int(length / 0.018), 6, 120);
+    // frames: parallel transport (or the up function)
+    std::vector<V3> P(size_t(ns + 1)), T(size_t(ns + 1)), N(size_t(ns + 1));
+    for (int i = 0; i <= ns; ++i) {
+        double s = double(i) / ns;
+        P[size_t(i)] = catmull(sw.pts, sw.closed, s);
+        double e = 0.5 / ns;
+        T[size_t(i)] = norm(catmull(sw.pts, sw.closed, std::min(1.0, s + e)) - catmull(sw.pts, sw.closed, std::max(0.0, s - e)));
+    }
+    if (sw.closed) T[size_t(ns)] = T[0];
+    V3 ref = std::fabs(T[0].y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0};
+    N[0] = norm(cross(cross(T[0], ref), T[0]));
+    for (int i = 1; i <= ns; ++i) { V3 n0 = N[size_t(i - 1)]; V3 t = T[size_t(i)]; N[size_t(i)] = norm(n0 - t * dot(n0, t)); }
+    if (sw.up) for (int i = 0; i <= ns; ++i) { V3 u = sw.up(double(i) / ns), t = T[size_t(i)]; N[size_t(i)] = norm(u - t * dot(u, t)); }
+    auto ring = [&](int i, double ang) {
+        V3 t = T[size_t(i)], n = N[size_t(i)], b = cross(t, n);
+        double s = double(i) / ns, rs = sw.r ? sw.r(s) : 1.0;
+        double c = std::cos(ang), sn = std::sin(ang);
+        if (sw.hw > 0) {
+            double rr = std::pow(std::pow(std::fabs(c) / sw.hw, sw.n) + std::pow(std::fabs(sn) / sw.hh, sw.n), -1.0 / sw.n);
+            return P[size_t(i)] + (b * (c * rr) + n * (sn * rr)) * rs;
+        }
+        return P[size_t(i)] + (b * c + n * sn) * rs;
+    };
+    int rows = sw.closed ? ns : ns + 1;
+    uint32_t base = uint32_t(g.mb.verts.size());
+    for (int i = 0; i < rows; ++i)
+        for (int k = 0; k < sw.sides; ++k) {
+            V3 p = ring(i, 2 * kPi * k / sw.sides);
+            g.v(p, pt.at(p, norm(p - P[size_t(i)]), 0.15));
+        }
+    auto id = [&](int i, int k) { return base + uint32_t((i % rows) * sw.sides + (k % sw.sides)); };
+    for (int i = 0; i < (sw.closed ? ns : ns); ++i)
+        for (int k = 0; k < sw.sides; ++k) { g.mb.tri(id(i, k), id(i, k + 1), id(i + 1, k + 1)); g.mb.tri(id(i, k), id(i + 1, k + 1), id(i + 1, k)); }
+    if (!sw.closed && sw.caps)
+        for (int e = 0; e < 2; ++e) {
+            int i = e ? ns : 0;
+            uint32_t c = g.v(P[size_t(i)], pt.at(P[size_t(i)], T[size_t(i)], 0.5));
+            for (int k = 0; k < sw.sides; ++k) g.mb.tri(c, id(i, k + 1), id(i, k));
+        }
+    pc.finish();
+}
+inline void tube(Gear& g, std::vector<V3> pts, double r, const Paint& pt, int sides = 8) {
+    Sweep s; s.pts = std::move(pts); s.r = [r](double) { return r; }; s.sides = sides; sweep(g, s, pt);
+}
+// A ribbed hose: rib pitch and depth (fraction of r).
+inline void hose(Gear& g, std::vector<V3> pts, double r, double pitch, double depth, const Paint& pt, int sides = 8) {
+    Sweep s; s.pts = std::move(pts); s.sides = std::min(sides, 8);
+    double length = 0; for (size_t i = 1; i < s.pts.size(); ++i) { V3 d = s.pts[i] - s.pts[i - 1]; length += std::sqrt(dot(d, d)); }
+    double cycles = length / pitch;
+    s.samples = std::clamp(int(cycles * 3), 8, 150);
+    s.r = [=](double t) { double c = std::cos(t * cycles * 2 * kPi); return r * (1 + depth * c * c); };
+    sweep(g, s, pt);
+}
+// A cylinder with rounded ends (tanks, rams, filters): radius r, end rounding re.
+inline void cylinder(Gear& g, V3 a, V3 b, double r, double re, const Paint& pt, int sides = 18) {
+    Piece pc(g, true, "cylinder");
+    V3 ax = norm(b - a); double len = std::sqrt(dot(b - a, b - a)); re = std::min(re, std::min(r, len * 0.5));
+    V3 e1 = norm(cross(ax, std::fabs(ax.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0})), e2 = cross(ax, e1);
+    std::vector<std::pair<double, double>> rows;   // (distance along, radius)
+    rows.push_back({0, 0});
+    for (int k = 0; k <= 3; ++k) { double q = k * kPi / 6; rows.push_back({re - re * std::cos(q), r - re + re * std::sin(q)}); }
+    for (int k = 3; k >= 0; --k) { double q = k * kPi / 6; rows.push_back({len - re + re * std::cos(q), r - re + re * std::sin(q)}); }
+    rows.push_back({len, 0});
+    int nv = int(rows.size()) - 1;
+    grid(g, sides, nv, true, false,
+         [&](double u, double v) { auto& w = rows[size_t(std::lround(v * nv))]; double q = u * 2 * kPi; return a + ax * w.first + (e1 * std::cos(q) + e2 * std::sin(q)) * w.second; },
+         [&](double u, double v, V3 p) { auto& w = rows[size_t(std::lround(v * nv))]; double q = u * 2 * kPi; double edge = (w.second < r - re * 0.3) ? 0.8 : 0.1; return pt.at(p, e1 * std::cos(q) + e2 * std::sin(q), edge); });
+    pc.finish();
+}
+// A ring (rim, clamp, chain link) of radius R round axis n at c, tube radius rt; stretch makes it oval (chain links).
+inline void ring(Gear& g, V3 c, V3 n, double R, double rt, const Paint& pt, double stretch = 1, V3 along = {0, 0, 0}, int segs = 14) {
+    n = norm(n);
+    V3 e1 = norm(dot(along, along) > 0 ? along - n * dot(along, n) : cross(n, std::fabs(n.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0}));
+    V3 e2 = cross(n, e1);
+    Sweep s; s.closed = true; s.sides = rt > 0.004 ? 7 : 5; s.samples = std::min(segs, rt > 0.004 ? segs : 12);
+    for (int i = 0; i < 12; ++i) { double a = i * kPi / 6; s.pts.push_back(c + e1 * (std::cos(a) * R * stretch) + e2 * (std::sin(a) * R)); }
+    s.r = [rt](double) { return rt; };
+    sweep(g, s, pt);
+}
+// A rounded box (superellipsoid; e near 0.2 is boxy with soft edges, 1 an ellipsoid).
+inline void rbox(Gear& g, V3 c, V3 ex, V3 ey, V3 h, double e, const Paint& pt, int nu = 12, int nv = 8) {
+    Piece pc(g, true, "rbox");
+    ex = norm(ex); ey = norm(ey - ex * dot(ey, ex)); V3 ez = cross(ex, ey);
+    auto sp = [](double x, double p) { return (x < 0 ? -1 : 1) * std::pow(std::fabs(x), p); };
+    grid(g, nu, nv, true, false,
+         [&](double u, double v) {
+             double th = (v - 0.5) * kPi, ph = u * 2 * kPi;
+             double x = sp(std::cos(th), e) * sp(std::cos(ph), e), y = sp(std::sin(th), e), z = sp(std::cos(th), e) * sp(std::sin(ph), e);
+             return c + ex * (x * h.x) + ey * (y * h.y) + ez * (z * h.z);
+         },
+         [&](double u, double v, V3 p) {
+             double th = (v - 0.5) * kPi, ph = u * 2 * kPi;
+             double edge = std::pow(std::fabs(std::cos(ph) * std::sin(ph)) * 2, 2) * 0.7 + std::pow(std::fabs(std::sin(th) * std::cos(th)) * 2, 2) * 0.7;
+             return pt.at(p, norm(p - c), std::min(1.0, edge));
+         });
+    pc.finish();
+}
+inline void ellipsoid(Gear& g, V3 c, V3 ex, V3 ey, V3 r, const Paint& pt, double wobble = 0, uint32_t seed = 1, int nu = 14, int nv = 9) {
+    Piece pc(g, true, "ellipsoid");
+    ex = norm(ex); ey = norm(ey - ex * dot(ey, ex)); V3 ez = cross(ex, ey);
+    grid(g, nu, nv, true, false,
+         [&](double u, double v) {
+             double th = (v - 0.5) * kPi, ph = u * 2 * kPi;
+             V3 d{std::cos(th) * std::cos(ph), std::sin(th), std::cos(th) * std::sin(ph)};
+             double f = 1 + wobble * (vnoise(d * 2.5 + V3{double(seed), 0, 0}, seed) - 0.5) * 2;
+             return c + ex * (d.x * r.x * f) + ey * (d.y * r.y * f) + ez * (d.z * r.z * f);
+         },
+         [&](double, double, V3 p) { return pt.at(p, norm(p - c), 0); });
+    pc.finish();
+}
+// A dome rivet / bolt head sitting on a surface (point p, normal n).
+inline void rivet(Gear& g, V3 p, V3 n, double r, const Paint& pt, bool hex = false) {
+    n = norm(n);
+    V3 t = norm(cross(n, std::fabs(n.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0}));
+    if (hex) {
+        Sweep s; s.pts = {p - n * (r * 0.2), p + n * (r * 0.55)}; s.sides = 6; s.samples = 1; s.r = [r](double) { return r; };
+        sweep(g, s, pt);
+        if (r >= 0.0065) rbox(g, p - n * (r * 0.05), t, n, {r * 1.35, r * 0.12, r * 1.35}, 1.0, pt, 8, 3);   // the washer
+        return;
+    }
+    rbox(g, p - n * (r * 0.25), t, n, {r, r * 0.75, r}, 0.9, pt, 7, 4);
+}
+// Stitches along a path on a surface: short raised dashes (flat quads facing n).
+inline void stitches(Gear& g, const std::vector<V3>& path, std::function<V3(V3)> nrm, double spacing, double len, C thread) {
+    double acc = 0;
+    for (size_t i = 1; i < path.size(); ++i) {
+        V3 a = path[i - 1], b = path[i], d = b - a;
+        double L = std::sqrt(dot(d, d));
+        if (L < 1e-9) continue;
+        V3 dir = d * (1 / L);
+        for (double s = std::fmod(spacing - acc, spacing); s < L; s += spacing) {
+            V3 c = a + dir * s, n = nrm(c), w = norm(cross(n, dir)) * 0.0011;
+            V3 h = dir * (len * 0.5), up = n * 0.0006;
+            Piece pc(g, false, "stitch");
+            uint32_t q0 = g.v(c - h - w + up, thread), q1 = g.v(c + h - w + up, thread), q2 = g.v(c + h + w + up, thread), q3 = g.v(c - h + w + up, thread);
+            g.mb.tri(q0, q1, q2); g.mb.tri(q0, q2, q3);
+            pc.finish(n);
+        }
+        acc = std::fmod(acc + L, spacing);
+    }
+}
+// A strap lying on a wrap along a path of (t, a) points: rounded-rect section w x th at offset off, with stitching.
+inline V3 wrap_normal(const Wrap& w, V3 q, double off, double k = 0) {
+    double tt = w.t_of(q); V3 rr = q - w.o - w.ax * (tt * w.len);
+    return w.normal(tt, std::atan2(dot(rr, w.side), dot(rr, w.zero)), off, k);
+}
+struct WrapPath { const Wrap* w; std::vector<std::pair<double, double>> ta; double off; double k = 0; };
+inline std::vector<V3> path_pts(const WrapPath& p, double extra) {
+    std::vector<V3> v; for (auto& q : p.ta) v.push_back(p.w->at(q.first, q.second, p.off + extra, p.k)); return v;
+}
+inline void strap(Gear& g, const WrapPath& p, double width, double th, const Paint& pt, bool closed = false, C thread = rgb(0, 0, 0), bool stitch = true) {
+    Sweep s; s.pts = path_pts(p, th * 0.5); s.closed = closed; s.hw = width * 0.5; s.hh = th * 0.5; s.n = 5; s.sides = 8;
+    { double L = 0; for (size_t i = 1; i < s.pts.size(); ++i) { V3 d = s.pts[i] - s.pts[i - 1]; L += std::sqrt(dot(d, d)); } if (closed && s.pts.size() > 1) { V3 d = s.pts.front() - s.pts.back(); L += std::sqrt(dot(d, d)); } s.samples = std::clamp(int(L / 0.026), 6, 80); }
+    const Wrap* w = p.w; double off = p.off, k = p.k;
+    s.up = [w, off, k, &s](double t) { return wrap_normal(*w, catmull(s.pts, s.closed, t), off, k); };
+    sweep(g, s, pt);
+    if (!stitch) return;
+    C th_c = thread.c[0] + thread.c[1] + thread.c[2] ? thread : scale(pt.base, 1.35);
+    for (int side = -1; side <= 1; side += 2) {
+        std::vector<V3> e;
+        int n = std::max(8, int(s.pts.size() * 6));
+        for (int i = 0; i <= n; ++i) {
+            double t = double(i) / n; if (!closed && (t < 0.02 || t > 0.98)) continue;
+            V3 q = catmull(s.pts, closed, t), tn = norm(catmull(s.pts, closed, std::min(1.0, t + 0.01)) - catmull(s.pts, closed, std::max(0.0, t - 0.01)));
+            V3 up = s.up(t), b = norm(cross(tn, up));
+            e.push_back(q + b * (side * width * 0.36) + up * (th * 0.5));
+        }
+        stitches(g, e, [w, off, k](V3 q) { return wrap_normal(*w, q, off, k); }, 0.011, 0.006, th_c);
+    }
+}
+// A buckle on a strap: frame, centre bar and tongue; c on the strap's top face, along = strap direction, n = up.
+inline void buckle(Gear& g, V3 c, V3 along, V3 n, double width, const Paint& pt) {
+    n = norm(n); along = norm(along - n * dot(along, n)); V3 b = cross(n, along);
+    double hx = 0.012, hy = width * 0.5 + 0.005, rt = 0.0028;
+    Sweep s; s.closed = true; s.sides = 5; s.samples = 24;
+    const double cs[][2] = {{1, 1}, {-1, 1}, {-1, -1}, {1, -1}};
+    for (auto& q : cs) {   // rounded rectangle through its corners and edge midpoints
+        V3 corner = c + n * rt + along * (q[0] * hx) + b * (q[1] * hy);
+        s.pts.push_back(corner * 0.85 + (c + n * rt + along * (q[0] * hx)) * 0.15);
+        s.pts.push_back(corner * 0.85 + (c + n * rt + b * (q[1] * hy)) * 0.15);
+    }
+    s.r = [rt](double) { return rt; };
+    sweep(g, s, pt);
+    tube(g, {c + n * rt + b * hy, c + n * rt - b * hy}, rt * 0.85, pt, 5);                     // the bar
+    tube(g, {c + n * (rt * 1.6), c + n * (rt * 1.6) + along * (hx * 1.05)}, rt * 0.7, pt, 5);   // the tongue
+}
+
+// ---------------------------------------------------------------- shared colours
+namespace pal {
+inline const C steel = rgb(132, 136, 140), steel_d = rgb(84, 88, 92), gunmetal = rgb(58, 62, 66), rust = rgb(118, 62, 34), rust_d = rgb(76, 40, 24);
+inline const C brass = rgb(176, 140, 70), leather = rgb(82, 56, 36), leather_d = rgb(52, 36, 24), canvas = rgb(186, 178, 152), rubber = rgb(30, 30, 32);
+inline const C olive = rgb(78, 84, 56), khaki = rgb(126, 114, 82), black = rgb(26, 26, 28), hazard = rgb(212, 168, 34), lead = rgb(96, 100, 104);
+inline const C glass = rgb(120, 150, 150), skin_raw = rgb(132, 78, 70), flesh = rgb(150, 92, 84), blood = rgb(84, 14, 12);
 }
 }  // namespace anyapocalypse::looks::bosses

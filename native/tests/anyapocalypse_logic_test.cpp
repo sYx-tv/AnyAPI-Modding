@@ -3,8 +3,10 @@
 #include "../anyapocalypse_logic.h"
 #include "../anyapocalypse_item_mesh.h"
 #include "../anyapocalypse_bench_mesh.h"
+#include "../anyapocalypse_boss_looks.h"
 #include <cassert>
 #include <cstdio>
+#include <map>
 #include <set>
 using namespace anyapocalypse::logic;
 
@@ -24,6 +26,64 @@ static std::vector<Entry> fake_stock() {
     item("test_bandage", "bandage", 0); item("test_shirt", "clothing", 1); item("test_plate", "vehicle_editor_add_plate", 0);
     item("test_axe", "melee_axe", 1); item("test_can", "jerry_can", 1); item("test_beans", "food_canned", 1);
     return s;
+}
+
+// A stand-in stock zombie .anim (the real ones are private game data): the 20 stock bones at zombie-like rest
+// positions, a rough body of rings round each bone (weights to that bone), two poses. Same layout as the stock files.
+static std::string fake_zombie_anim(bool lod) {
+    namespace A = anyapocalypse::bossanim;
+    struct B { const char* n; int parent; double t[3]; double r; };
+    const B bones[20] = {{"root_bone", -1, {0, 0, 0}, 0}, {"hip_root", 0, {0, 1.0, 0}, 0.15}, {"spine_a", 1, {0, 0.13, -0.04}, 0.14},
+        {"spine_b", 2, {0, 0.14, -0.02}, 0.16}, {"right_shoulder", 3, {0.17, 0.14, 0.04}, 0.06}, {"right_elbow", 4, {0.23, -0.12, 0}, 0.045},
+        {"right_hand", 5, {0.2, -0.1, 0}, 0.03}, {"left_shoulder", 3, {-0.17, 0.14, 0.04}, 0.06}, {"left_elbow", 7, {-0.23, -0.12, 0}, 0.045},
+        {"left_hand", 8, {-0.2, -0.1, 0}, 0.03}, {"neck", 3, {0, 0.22, 0.03}, 0.05}, {"head", 10, {0, 0.06, 0.03}, 0.095},
+        {"right_hip", 1, {0.1, -0.09, 0}, 0.08}, {"right_knee", 12, {0.01, -0.38, 0}, 0.055}, {"right_foot", 13, {0.03, -0.48, -0.05}, 0.04},
+        {"right_toe", 14, {0, -0.07, 0.12}, 0.03}, {"left_hip", 1, {-0.1, -0.09, 0}, 0.08}, {"left_knee", 16, {-0.01, -0.38, 0}, 0.055},
+        {"left_foot", 17, {-0.03, -0.48, -0.05}, 0.04}, {"left_toe", 18, {0, -0.07, 0.12}, 0.03}};
+    double w[20][3];
+    for (int i = 0; i < 20; ++i) for (int k = 0; k < 3; ++k) w[i][k] = bones[i].t[k] + (bones[i].parent >= 0 ? w[bones[i].parent][k] : 0);
+    std::vector<A::SkinVertex> vs; std::vector<uint32_t> is;
+    const int around = lod ? 6 : 12;
+    for (int i = 1; i < 20; ++i) {
+        int child = -1; for (int j = 0; j < 20; ++j) if (bones[j].parent == i) { child = j; break; }
+        double a[3] = {w[i][0], w[i][1], w[i][2]}, b[3];
+        for (int k = 0; k < 3; ++k) b[k] = child >= 0 ? w[child][k] : w[i][k] + (i == 11 ? (k == 1 ? 0.2 : 0) : 0.05);
+        for (int s = 0; s <= 4; ++s)
+            for (int q = 0; q < around; ++q) {
+                double f = s / 4.0, ang = q * 6.2831853 / around;
+                A::SkinVertex v{};
+                double c[3] = {a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f};
+                double r = bones[i].r * (i == 11 ? std::sin(0.2 + f * 2.9) : 1);
+                v.pos[0] = float(c[0] + std::cos(ang) * r); v.pos[1] = float(c[1] + (i == 1 || i == 2 || i == 3 ? 0 : std::sin(ang) * r * 0.3)); v.pos[2] = float(c[2] + std::sin(ang) * r);
+                v.rgba[0] = 120; v.rgba[1] = 100; v.rgba[2] = 90; v.rgba[3] = 255; v.normal[1] = 1;
+                v.weight[0] = float(i); v.weight[1] = float(i); v.weight[2] = 1;
+                vs.push_back(v);
+                if (vs.size() >= 3) { uint32_t n = uint32_t(vs.size()); is.push_back(n - 3); is.push_back(n - 2); is.push_back(n - 1); }
+            }
+    }
+    std::vector<uint8_t> o;
+    auto put = [&](const void* p, size_t n) { auto* q = static_cast<const uint8_t*>(p); o.insert(o.end(), q, q + n); };
+    auto u32 = [&](uint32_t v) { put(&v, 4); };
+    auto str = [&](const std::string& t) { u32(uint32_t(t.size())); put(t.data(), t.size()); };
+    put("mesh", 4); u32(5); u32(1); str("zombie_test");
+    for (uint32_t f : A::kFormat) u32(f);
+    u32(0); for (int i = 0; i < 5; ++i) str("");
+    double bounds[6] = {-1, 0, -1, 1, 2, 1}; put(bounds, 48);
+    u32(uint32_t(vs.size() * 52)); put(vs.data(), vs.size() * 52);
+    u32(uint32_t(is.size() * 4)); put(is.data(), is.size() * 4);
+    u32(20);
+    for (int i = 0; i < 20; ++i) {
+        str(bones[i].n);
+        double m[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, bones[i].t[0], bones[i].t[1], bones[i].t[2]}; put(m, 96);
+        int32_t par = bones[i].parent; put(&par, 4); u32(0);
+        std::vector<uint8_t> phys(281, 0); put(phys.data(), phys.size());
+    }
+    u32(2);
+    for (const char* pn : {"idle", "attack"}) {
+        str(pn); u32(20);
+        for (int i = 0; i < 20; ++i) { double m[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, pn[0] == 'a' ? 0.01 : 0.0, 0}; put(m, 96); }
+    }
+    return std::string(o.begin(), o.end());
 }
 
 int main() {
@@ -785,7 +845,44 @@ int main() {
         CHECK(furniture("fridge_a") && furniture("shelving_d") && furniture("saw_a") && furniture("lab_standing_autoclave_a") && !furniture("sofa_a") && !furniture("apoc_bench_sawmill"));
     }
     {   // bunker bosses (phase 1): off until Nate approves the looks; 3 per bunker, escalating, one final per bunker
-        static_assert(!kBossesEnabled, "boss looks are not approved yet");
+        static_assert(kBossesEnabled, "Nate picked the boss looks (2026-12-09): bosses are on");
+        {   // Nate's picks: Orderly A, Incubator B, Mother A, Sergeant B, Breacher A, Colonel B, Lineman A, Stoker B, Warden A
+            namespace BL = anyapocalypse::looks::bosses;
+            const std::map<std::string, int> picks = {{"apoc_boss_orderly", 0}, {"apoc_boss_incubator", 1}, {"apoc_boss_mother", 0}, {"apoc_boss_sergeant", 1},
+                {"apoc_boss_breacher", 0}, {"apoc_boss_colonel", 1}, {"apoc_boss_lineman", 0}, {"apoc_boss_stoker", 1}, {"apoc_boss_warden", 0}};
+            CHECK(int(picks.size()) == kBossCount);
+            for (const auto& b : kBosses) CHECK(picks.count(b.id) && BL::picked_boss(b.id) == picks.at(b.id));
+            // every boss builds its .anim on a stock-shaped body: gear in budget, every vertex on a real bone, scaled
+            std::string body = fake_zombie_anim(false), lod = fake_zombie_anim(true);
+            namespace A = anyapocalypse::bossanim;
+            A::Anim src = A::parse(body);
+            CHECK(src.ok() && src.bones.size() == 20 && src.poses.size() == 2);
+            for (const auto& b : kBosses) {
+                BL::BossAnim a = BL::build_boss(b, body, lod);
+                CHECK(a.error.empty());
+                CHECK(a.gear_tris > 3000 && a.gear_tris < 25000);
+                A::Anim out = A::parse(std::string_view(reinterpret_cast<const char*>(a.bytes.data()), a.bytes.size()));
+                CHECK(out.ok() && out.node == b.id);
+                if (!out.ok()) continue;
+                CHECK(out.vertices.size() == src.vertices.size() + a.gear_verts && out.indices.size() == src.indices.size() + a.gear_tris * 3);
+                CHECK(out.bones.size() == src.bones.size() && out.poses.size() == src.poses.size());
+                bool weights = true, finite = true; float top = 0;
+                for (const auto& v : out.vertices) {
+                    weights &= v.weight[0] >= 0 && v.weight[0] < 20 && v.weight[1] >= 0 && v.weight[1] < 20 && std::fabs(v.weight[2] + v.weight[3] - 1) < 1e-4;
+                    for (int k = 0; k < 3; ++k) finite &= std::isfinite(v.pos[k]) && std::isfinite(v.normal[k]);
+                    top = std::max(top, v.pos[1]);
+                }
+                CHECK(weights && finite);
+                CHECK(top > 1.6 * b.scale && top < 2.4 * b.scale);
+                CHECK(std::fabs(out.bones[1].local.m[10] - 1.0 * b.scale) < 1e-9 && std::fabs(out.poses[1].t[3].m[10] - 0.01 * b.scale) < 1e-9);
+                CHECK(std::fabs(out.bones[4].local.m[0] - 1.0) < 1e-12);   // rotations untouched
+                A::Anim l = A::parse(std::string_view(reinterpret_cast<const char*>(a.lod.data()), a.lod.size()));
+                CHECK(!a.lod.empty() && l.ok() && l.vertices.size() < out.vertices.size());
+            }
+            CHECK(!BL::build_boss(kBosses[0], "not an anim").error.empty());
+            std::string cut = body.substr(0, body.size() - 9);
+            CHECK(!BL::build_boss(kBosses[0], cut).error.empty());
+        }
         CHECK(kBossCount == 3 * kBunkerCount);
         std::set<std::string> bids;
         const std::set<std::string> bases = {"basic", "fast", "tank", "acid"};

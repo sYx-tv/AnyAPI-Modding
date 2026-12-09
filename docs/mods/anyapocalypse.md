@@ -54,6 +54,14 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
   Vault tab: once per bunker, kept in the world file. Deeper layers get more and tougher zombies (later bunkers
   more). Four new bunker-only materials: Mutagen Gland (Antiviral Serum), Composite Plate (the stock Ballistic
   Vest, Composite Wall), Servo Actuator (Servo Gate), Reactor Core (Compact Reactor: 15 kW, no fuel).
+- **Bunker bosses** (APOC_BOSSES, untested in game): three per bunker (two mini-bosses on random floors, the final
+  in the self-destruct room), Nate's picked looks (`picked_boss` in `native/anyapocalypse_boss_mesh.h`). Each boss
+  is its base kind with its own health, speed, hit and size, and drops bunker-only materials. Its look is built at
+  start-up from the player's own stock zombie look (`rom/animations/...`, never shipped): our gear (fitted to that
+  body, `native/anyapocalypse_boss_looks.h`) is skinned to the stock bones and written as
+  `rom/animations/apoc/<id>.anim`, which the boss definition's `anim` names, so the gear animates with the body.
+  The log shows `APOC_BOSS_LOOK` per boss and `APOC_BOSSES defs=9/9 own_looks=9`; a failed look keeps the stock
+  body. The abilities on the sheets (plating, summons, enrage...) are designed, not wired yet.
 - **Quarry pins**: with AnyMap installed, every quarry within 2 km shows as a red pin on the map (worked out from
   the world seed on each PC, so joiners see them too).
 - **Body**: cold, heat and infection build faster in overhaul mode.
