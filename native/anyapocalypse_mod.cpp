@@ -661,6 +661,11 @@ struct Job { int id; int32_t peer_id; int recipe; double done_at; Vec3 at; doubl
 struct PropDoom { int32_t id; Vec3 at; double destroy_at; std::string salvage_key; bool damaged; Vec3 push; };   // a stripped prop on its way out
 struct Toast { std::string text; double until = 0; };
 struct EngineSeen { std::string key, name; Vec3 at; double seen; };
+// APOC_WEAR: how one stock definition wears: its kind, tech tier, and where its speed is read (a direct f64 rev/s
+// field, or torque node 0 of its m_torque_data array), with the speed that counts as full load.
+struct WearDef { L::WearKind kind = L::WearKind::None; int tier = 0; ptrdiff_t rps = 0, torque = 0, temperature = 0; double full_rps = 100; };
+// A wearing stock part the last scan saw (look + E shows its condition, the Repair tab lists it).
+struct WornSeen { std::string key, id, name; L::WearKind kind; Vec3 at; int32_t vehicle, component, tier; };
 
 struct Host {
     uint8_t* scene = nullptr;
@@ -677,6 +682,9 @@ struct Host {
     std::unordered_map<const uint8_t*, double> stock_spawn;                // loot weights as the game loaded them
     std::vector<Placed> placed;
     std::vector<EngineSeen> engines;
+    std::vector<WornSeen> worn;                                            // APOC_WEAR: stock parts that wear, near players
+    std::unordered_map<const uint8_t*, WearDef> def_wear;                  // definition -> how it wears (lazy)
+    std::map<std::string, double> battery_prev;                            // battery key -> its charge a second ago
     std::map<std::string, PowerInfo> power;                                // placed key -> its cable and network (APOC_POWER)
     bool cable_mode = true;                                                // false: the electric read failed, 25 m radius rule
     std::unordered_map<const uint8_t*, int> def_kind;                      // definition -> 1 electric port, 2 battery, 0 other
@@ -1265,6 +1273,183 @@ void power_tick(const std::vector<PortSeen>& ports, const std::vector<StoreSeen>
     T.power.swap(out);
 }
 
+// ------------------------------------------------------------------ APOC_WEAR: wear on stock mechanical parts (host)
+// The once-a-second scan (scan_world) wears each stock part that runs and writes this table: component -> what its
+// wear does now (L::wear_fx). The stock ticks below read it and scale the game's own per-tick outputs, chained onto
+// whatever already sits in their cells (AVO's Dyno, Turbo and AnyCVT hook the engine and gearbox ticks too):
+//   engine.tick      the drive it hands its gearboxes and engine wheels (the pending rev/s apply_torque adds on their
+//                    torque node 0, engine.gc lines 359-376), scaled by power; nothing during a misfire or a stall
+//   gearbox.tick     its torque node's clutch factor (set_clutch_factor, gearbox.gc 191-210) times (1 - slip)
+//   alternator.tick  the charge it made this tick (m_electric_content.m_energy) times power
+// Batteries need no hook: the scan trims their charge to the worn capacity. Every hook is optional and logged.
+namespace wearglue {
+namespace wo {
+constexpr ptrdiff_t engine_gearboxes = 1136, engine_gearboxes_b = 1176, engine_wheels = 1216;   // engine: vector<ptr<..>>
+constexpr ptrdiff_t engine_throttle = 1472;          // m_display_throttle (0..1, as Dyno reads it)
+constexpr ptrdiff_t driven_torque = 0x1e0;           // gearbox, gearbox_b, engine_wheel: m_torque_data.m_nodes (node 0)
+constexpr ptrdiff_t node_component = 0, node_rps = 16, node_clutch = 56, node_delta = 80;   // vehicle_torque_node
+constexpr int32_t node_size = 104;
+constexpr ptrdiff_t alternator_content = 592, battery_content = 480;   // vehicle_electric_content: m_energy +0, m_capacity +8
+}  // namespace wo
+using tick3_t = void (*)(void* self, void* vehicle, void* scene);
+struct Live { L::WearFx fx; double misfire_until = 0, seen = 0; std::string key; bool stalled = false; };
+std::mutex mu;
+std::unordered_map<const void*, Live> live;      // component -> its effects (scan writes, the server ticks read)
+std::vector<std::string> stalls;                 // stall events for the scan to tell the driver about
+anymaker::cell_hook h_engine, h_gearbox, h_alternator;
+const double* delta_time = nullptr;
+uint64_t rng = 0x9e3779b97f4a7c15ull;
+int misfires = 0, slips = 0, trims = 0;
+double tick_dt() { return delta_time && std::isfinite(*delta_time) && *delta_time > 0 && *delta_time < 0.5 ? *delta_time : 1.0 / 60; }
+double next_unit() { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return L::unit(rng); }
+double get(const uint8_t* p, ptrdiff_t o) { return *reinterpret_cast<const double*>(p + o); }
+void put(uint8_t* p, ptrdiff_t o, double v) { *reinterpret_cast<double*>(p + o) = v; }
+// Torque node 0 of a component's m_torque_data array at `at` (buffer, count, element size), checked to be its own.
+uint8_t* node0(uint8_t* comp, ptrdiff_t at) {
+    if (!comp || !anymaker::readable(comp + at, 16)) return nullptr;
+    uint8_t* buf = rd<uint8_t*>(comp + at, 0);
+    int32_t count = rd<int32_t>(comp + at, 8), size = rd<int32_t>(comp + at, 12);
+    if (!buf || count < 1 || count > 16 || size != wo::node_size || !anymaker::readable(buf, size_t(wo::node_size))) return nullptr;
+    return rd<uint8_t*>(buf, wo::node_component) == comp ? buf : nullptr;
+}
+// The effects for a component this tick, if it has a fresh entry (the scan runs every second; 3 s old = gone).
+bool effects(const void* self, L::WearFx& fx, Live** out) {
+    auto it = live.find(self);
+    if (it == live.end() || seconds_now() - it->second.seen > 3) return false;
+    fx = it->second.fx; *out = &it->second;
+    return true;
+}
+
+void hk_engine_tick(void* self, void* vehicle, void* scene) {
+    auto original = reinterpret_cast<tick3_t>(h_engine.original);
+    L::WearFx fx; bool misfiring = false;
+    {
+        std::lock_guard lock(mu);
+        Live* l = nullptr;
+        if (self && effects(self, fx, &l)) {   // a misfire or stall starts at random, then lasts its time
+            double now = seconds_now(), dt = tick_dt();
+            if (now < l->misfire_until) misfiring = true;
+            else if (fx.stall_rate > 0 && next_unit() < fx.stall_rate * dt) { l->misfire_until = now + L::kStallSeconds; misfiring = true; stalls.push_back(l->key); }
+            else if (fx.misfire_rate > 0 && next_unit() < fx.misfire_rate * dt) { l->misfire_until = now + L::kMisfireSeconds; misfiring = true; ++misfires; }
+        }
+    }
+    if (!misfiring && std::fabs(fx.power - 1.0) < 1e-3) return original(self, vehicle, scene);
+    auto* e = static_cast<uint8_t*>(self);
+    struct Snap { uint8_t* node; double delta, spin; };
+    Snap snaps[24];
+    int n = 0;
+    bool ok = anymaker::readable(e + off::engine_rps, 8) && anymaker::readable(e + wo::engine_gearboxes, size_t(wo::engine_wheels + 40 - wo::engine_gearboxes));
+    if (ok) {
+        for (ptrdiff_t vo : {wo::engine_gearboxes, wo::engine_gearboxes_b, wo::engine_wheels}) {
+            auto* v = reinterpret_cast<anymaker::gc_vector_raw*>(e + vo);
+            if (v->count < 0 || v->count > 16 || !v->buffer || !anymaker::readable(v->buffer, size_t(std::max(1, v->capacity)) * 8)) continue;
+            for (int32_t i = 0; i < v->count && n < 24; ++i) {
+                uint8_t** pc = v->at<uint8_t*>(i);
+                uint8_t* node = pc ? node0(*pc, wo::driven_torque) : nullptr;
+                if (node && anymaker::readable(node, size_t(wo::node_size))) snaps[n++] = {node, get(node, wo::node_delta), get(node, wo::node_rps)};
+            }
+        }
+    }
+    double rps0 = ok ? get(e, off::engine_rps) : 0;
+    original(self, vehicle, scene);
+    if (!ok) return;
+    for (int i = 0; i < n; ++i) put(snaps[i].node, wo::node_delta, L::scale_gain(snaps[i].delta, get(snaps[i].node, wo::node_delta), snaps[i].spin, fx.power, misfiring));
+    // An engine driving nothing makes its own speed (no drivetrain to read it back from): scale that instead.
+    if (n == 0) put(e, off::engine_rps, L::scale_gain(rps0, get(e, off::engine_rps), rps0, fx.power, misfiring));
+}
+void hk_gearbox_tick(void* self, void* vehicle, void* scene) {
+    reinterpret_cast<tick3_t>(h_gearbox.original)(self, vehicle, scene);
+    if (!self) return;
+    L::WearFx fx;
+    { std::lock_guard lock(mu); Live* l = nullptr; if (!effects(self, fx, &l)) return; }
+    if (!(fx.slip > 0)) return;
+    uint8_t* node = node0(static_cast<uint8_t*>(self), wo::driven_torque);
+    if (!node) return;
+    put(node, wo::node_clutch, L::slipped_clutch(get(node, wo::node_clutch), fx.slip));
+    ++slips;
+}
+void hk_alternator_tick(void* self, void* vehicle, void* scene) {
+    auto original = reinterpret_cast<tick3_t>(h_alternator.original);
+    L::WearFx fx; bool have = false;
+    { std::lock_guard lock(mu); Live* l = nullptr; have = self && effects(self, fx, &l); }
+    auto* a = static_cast<uint8_t*>(self);
+    if (!have || !(fx.power < 0.999) || !anymaker::readable(a + wo::alternator_content, 16)) return original(self, vehicle, scene);
+    double before = get(a, wo::alternator_content);
+    original(self, vehicle, scene);
+    double after = get(a, wo::alternator_content);
+    if (std::isfinite(before) && std::isfinite(after) && after > before) { put(a, wo::alternator_content, before + (after - before) * std::max(0.0, fx.power)); ++trims; }
+}
+
+// A stock tick's cell: hooked if it holds the stock code or another mod's hook on it. 1 hooked, 0 no route,
+// 2 not writable, 3 something else there.
+int hook(const anymaker::func_desc& d, anymaker::cell_hook& h, void* fn) {
+    void** c = route::cell(d);
+    void* now = c && anymaker::readable(c, 8) ? *c : nullptr;
+    void* entry = route::function(d);
+    bool right = now && ((entry && now == entry) || route::code_is(now, d.code_sig) || route::in_other_module(now));
+    return right && h.install(c, fn) ? 1 : c ? (right ? 2 : 3) : 0;
+}
+void install() {
+    delta_time = static_cast<const double*>(anymaker::experimental::global(bind::server_delta_time));
+    int e = hook(bind::engine_tick, h_engine, (void*)&hk_engine_tick);
+    int g = hook(bind::gearbox_tick, h_gearbox, (void*)&hk_gearbox_tick);
+    int a = hook(bind::alternator_tick, h_alternator, (void*)&hk_alternator_tick);
+    log(e == 1 && g == 1 && a == 1 ? 0 : 1, "APOC_HOOK wear=%d (engine=%d gearbox=%d alternator=%d dt=%d; 0 no route, 2 not writable, 3 wrong function): %s",
+        e == 1 ? 1 : 0, e, g, a, !!delta_time, e == 1 ? "worn engines lose power and misfire" : "wear is tracked and shown, engines keep full power");
+}
+void remove() {
+    h_alternator.remove((void*)&hk_alternator_tick);
+    h_gearbox.remove((void*)&hk_gearbox_tick);
+    h_engine.remove((void*)&hk_engine_tick);
+}
+}  // namespace wearglue
+
+// How a stock definition wears (0.2.0 types.json offsets: the class's m_rps or m_torque_data, its temperature).
+WearDef wear_def(const uint8_t* def) {
+    WearDef w;
+    if (!def || !anymaker::readable(def, size_t(off::part_tech_tier + 4))) return w;
+    std::string cls = read_string(def + off::part_class);
+    w.kind = L::wear_kind(cls);
+    w.tier = rd<int32_t>(def, off::part_tech_tier);
+    struct Row { const char* cls; ptrdiff_t rps, torque, temperature; double full; };
+    static const Row rows[] = {
+        {"engine", off::engine_rps, 0, off::engine_temperature, 8000.0 / 60}, {"jet_engine_combustion", 1112, 0, 0, 20000.0 / 60},
+        {"gearbox", 0, 480, 0, 120}, {"gearbox_b", 0, 480, 0, 120}, {"gearbox_c", 0, 480, 0, 120}, {"gearbox_fixed_ratio", 0, 480, 0, 120},
+        {"pivot_gearbox", 0, 568, 0, 120}, {"jet_engine_gearbox", 0, 496, 0, 330}, {"jet_engine_gearbox_nose", 0, 488, 0, 330}, {"clutch", 0, 512, 0, 120},
+        {"differential_gearbox", 0, 512, 0, 60}, {"wheel", 0, 1368, 0, 15}, {"wheel_hydraulic", 0, 2040, 0, 15},
+        {"alternator", 0, 528, 0, 120}, {"motor", 0, 528, 0, 100}, {"gas_pump_centrifugal", 0, 808, 0, 300}, {"gas_pump", 0, 672, 0, 100},
+        {"liquid_pump", 0, 1024, 0, 100},
+    };
+    for (const auto& r : rows) if (cls == r.cls) { w.rps = r.rps; w.torque = r.torque; w.temperature = r.temperature; w.full_rps = r.full; return w; }
+    if (cls.rfind("roller_wheel_", 0) == 0) { w.torque = 528; w.full_rps = 15; return w; }
+    if (w.kind != L::WearKind::Battery) w.kind = L::WearKind::None;   // a class we can't read the speed of: no wear
+    return w;
+}
+// A part's first record: a crafted grade waiting for its part id, else a found roll, pre-worn by its tier.
+L::Wear fresh_wear(const std::string& key, const std::string& id, int tier) {
+    L::Wear fresh;
+    auto& pend = T.pending_quality[id];
+    bool found = pend.empty();
+    fresh.quality = found ? L::roll_found(L::hash_str(key, uint64_t(T.seed)), tier >= 4) : pend.back();
+    if (!found) pend.pop_back();
+    fresh.top = L::quality_stats(fresh.quality).top_condition;
+    fresh.condition = found ? L::found_condition(fresh.quality, L::hash_str(key, 7), tier) : fresh.top;
+    log(0, "APOC_WEAR new=%s part=%s quality=%s condition=%.0f found=%d tier=%d", key.c_str(), id.c_str(), L::quality_name(fresh.quality), fresh.condition, found ? 1 : 0, tier);
+    return fresh;
+}
+// The player closest to a spot (-1 for the host's own player), for a part's toast.
+int32_t nearest_player(uint8_t* scene, const Vec3& at) {
+    int32_t who = -1; double best = 1e18;
+    for (int32_t id = 0; id < 64; ++id) {
+        uint8_t* peer = nullptr; int32_t i = id;
+        peer_by_id(&peer, scene + off::server_peers, &i);
+        if (!peer || !anymaker::readable(peer + off::peer_position, 24)) continue;
+        double d = dist2(peer_pos(peer), at);
+        if (d < best) { best = d; who = id; }
+    }
+    return who == first_peer(scene) ? -1 : who;
+}
+
 void scan_world(uint8_t* scene, double dt) {
     std::vector<Vec3> players;
     for (int32_t id = 0; id < 64; ++id) {
@@ -1277,6 +1462,8 @@ void scan_world(uint8_t* scene, double dt) {
     std::vector<EngineSeen> engines;
     std::vector<PortSeen> ports;
     std::vector<StoreSeen> stores;
+    std::vector<WornSeen> worn;
+    std::unordered_map<const void*, wearglue::Live> fxs;
     bool electric_ok = true;
     double now = seconds_now();
     vehicle_reads::for_each_ref(scene + off::server_vehicles, 65536, [&](uint8_t* vehicle) {
@@ -1312,49 +1499,90 @@ void scan_world(uint8_t* scene, double dt) {
                 placed.push_back({pd, key_of(vid, cid), vid, cid, world_of(vt, ct), now, f, c});
                 return;
             }
-            if (read_string(def + off::part_class) != "engine") return;
-            double rps = rd<double>(c, off::engine_rps), temp = rd<double>(c, off::engine_temperature);
+            // APOC_WEAR: a stock part that wears (engines, gearboxes, wheels, alternators, pumps, turbos, batteries).
+            auto wi = T.def_wear.find(def);
+            if (wi == T.def_wear.end()) wi = T.def_wear.emplace(def, wear_def(def)).first;
+            const WearDef& wd = wi->second;
+            if (wd.kind == L::WearKind::None) return;
             std::string key = key_of(vid, cid);
-            Mat34 ct{};
-            component_transform(&ct, c);
-            engines.push_back({key, T.names[id], world_of(vt, ct), now});
+            bool close_by = false;
+            for (const auto& p : players) if (dist2(p, vp) < 60.0 * 60.0) close_by = true;
+            Vec3 at = vp;
+            if (close_by) { Mat34 ct{}; component_transform(&ct, c); at = world_of(vt, ct); }
+            if (wd.kind == L::WearKind::Engine) engines.push_back({key, T.names[id], at, now});
+            if (close_by) worn.push_back({key, id, T.names[id], wd.kind, at, vid, cid, wd.tier});
+            // How hard it works: its speed over full load, an engine's throttle and heat on top.
+            double rps = 0, heat = 0, load = 0, energy = NAN, capacity = NAN;
+            if (wd.rps && anymaker::readable(c + wd.rps, 8)) rps = rd<double>(c, wd.rps);
+            else if (wd.torque) { if (uint8_t* node = wearglue::node0(c, wd.torque)) rps = rd<double>(node, wearglue::wo::node_rps); }
+            if (!std::isfinite(rps)) rps = 0;
+            bool running = std::fabs(rps) >= 1;
+            if (wd.kind == L::WearKind::Battery && anymaker::readable(c + wearglue::wo::battery_content, 16)) {
+                energy = rd<double>(c, wearglue::wo::battery_content); capacity = rd<double>(c, wearglue::wo::battery_content + 8);
+                running = std::isfinite(energy) && std::isfinite(capacity) && capacity > 0;
+            }
             auto w = T.world.wear.find(key);
             if (w == T.world.wear.end()) {
-                if (std::fabs(rps) < 1) return;   // only engines that run get a record
-                L::Wear fresh;
-                auto& pend = T.pending_quality[id];
-                bool found = pend.empty();
-                fresh.quality = found ? L::roll_found(L::hash_str(key, uint64_t(T.seed)), false) : pend.back();
-                if (!found) pend.pop_back();
-                fresh.top = L::quality_stats(fresh.quality).top_condition;
-                fresh.condition = L::start_condition(fresh.quality, L::hash_str(key, 7), found);
-                w = T.world.wear.emplace(key, fresh).first;
-                log(0, "APOC_WEAR new=%s part=%s quality=%s condition=%.0f", key.c_str(), id.c_str(), L::quality_name(fresh.quality), fresh.condition);
+                if (!running) return;   // only parts that get used get a record (look + E makes one too)
+                w = T.world.wear.emplace(key, fresh_wear(key, id, wd.tier)).first;
             }
-            if (std::fabs(rps) < 1) return;
-            double load = std::min(1.0, std::fabs(rps) / 300.0), heat = std::max(0.0, std::min(1.0, (temp - 100.0) / 30.0));
-            L::wear_tick(w->second, dt, load, heat);
+            L::Wear& rec = w->second;
+            L::WearFx fx = L::wear_fx(rec, wd.kind);
+            if (wd.kind == L::WearKind::Battery) {
+                if (!running) return;
+                auto prev = T.battery_prev.find(key);
+                if (prev != T.battery_prev.end()) L::battery_wear(rec, std::fabs(energy - prev->second) / capacity, dt);
+                double trimmed = L::battery_cap(energy, capacity, fx.capacity);
+                if (trimmed < energy) { *reinterpret_cast<double*>(c + wearglue::wo::battery_content) = trimmed; energy = trimmed; }
+                T.battery_prev[key] = energy;
+                T.dirty = true;
+                return;
+            }
+            fxs[c] = {fx, 0, now, key, false};
+            if (!running) return;
+            double frac = std::fabs(rps) / wd.full_rps;
+            load = std::min(1.0, frac);
+            if (wd.kind == L::WearKind::Engine) {
+                double throttle = anymaker::readable(c + wearglue::wo::engine_throttle, 8) ? rd<double>(c, wearglue::wo::engine_throttle) : load;
+                if (std::isfinite(throttle)) load = std::min(1.0, 0.6 * load + 0.4 * std::max(0.0, std::min(1.0, throttle)));
+                double temp = wd.temperature && anymaker::readable(c + wd.temperature, 8) ? rd<double>(c, wd.temperature) : 20;
+                if (std::isfinite(temp)) heat = std::max(0.0, std::min(1.0, (temp - 100.0) / 30.0));
+                if (frac > 0.95) heat = std::min(1.0, heat + 0.5);   // on the limiter
+            }
+            L::wear_tick(rec, dt * L::wear_rate(wd.kind), load, heat);
             T.dirty = true;
-            if (L::unit(roll()) < L::failure_chance(w->second, dt, load)) {
-                // A failure (unproven effect: v0.1 only warns; power loss lands in v0.2).
-                Vec3 at = world_of(vt, ct);
-                int32_t who = -1; double best = 1e18;
-                for (int32_t id2 = 0; id2 < 64; ++id2) {
-                    uint8_t* peer = nullptr; int32_t i = id2;
-                    peer_by_id(&peer, scene + off::server_peers, &i);
-                    if (!peer || !anymaker::readable(peer + off::peer_position, 24)) continue;
-                    double d = dist2(peer_pos(peer), at);
-                    if (d < best) { best = d; who = id2; }
-                }
-                char b[160];
-                std::snprintf(b, sizeof b, "Your %s coughs and stalls for a moment (%.0f%% condition). Get it to a bench.", T.names[id].c_str(), w->second.condition);
-                toast(who == first_peer(scene) ? -1 : who, b);
-            }
         });
         return true;
     });
+    {   // the new effects table for the ticks (misfires in progress carry over), and the stalls since last time
+        std::vector<std::string> stalled;
+        {
+            std::lock_guard lock(wearglue::mu);
+            for (auto& [c, l] : fxs) { auto old = wearglue::live.find(c); if (old != wearglue::live.end() && old->second.key == l.key) l.misfire_until = old->second.misfire_until; }
+            wearglue::live.swap(fxs);
+            stalled.swap(wearglue::stalls);
+        }
+        for (const auto& key : stalled) {
+            for (const auto& x : worn) {
+                if (x.key != key) continue;
+                auto w = T.world.wear.find(key);
+                char b[200];
+                std::snprintf(b, sizeof b, "Your %s coughs and stalls (%.0f%% worn). Restart it, and get it to a bench.", x.name.c_str(), w == T.world.wear.end() ? 0.0 : 100 * L::wear_fraction(w->second));
+                toast(nearest_player(scene, x.at), b);
+                log(0, "APOC_WEAR stall=%s part=%s", key.c_str(), x.id.c_str());
+                break;
+            }
+        }
+        static double logged = 0;
+        if (now - logged > 120 && !worn.empty()) {
+            logged = now;
+            log(0, "APOC_WEAR parts=%d records=%d effects=%d misfires=%d slips=%d trims=%d", int(worn.size()), int(T.world.wear.size()), int(wearglue::live.size()),
+                wearglue::misfires, wearglue::slips, wearglue::trims);
+        }
+    }
     T.placed.swap(placed);
     T.engines.swap(engines);
+    T.worn.swap(worn);
     power_tick(ports, stores, electric_ok, dt);
     for (auto& p : T.placed) p.comp = nullptr;   // component pointers are only good for this scan
 }
@@ -1421,8 +1649,10 @@ std::string minutes(double s) {
 // ------------------------------------------------------------------ bench menus: what a player looks at, a part's own menu
 // The placed part (bench, generator, planter, fridge, rack, beacon: not walls) this player looks at: the view ray
 // from the character's eyes (get_view_transform, as gathering uses) or, without it, the facing `yaw` on the ground plane.
-const Placed* target_of(uint8_t* peer, double yaw) {
-    if (!peer || T.placed.empty()) return nullptr;
+// `worn`: also pick among worn stock parts (APOC_WEAR); set when the pick is one of those (and nullptr returned).
+const Placed* target_of(uint8_t* peer, double yaw, const WornSeen** worn = nullptr) {
+    if (worn) *worn = nullptr;
+    if (!peer || (T.placed.empty() && (!worn || T.worn.empty()))) return nullptr;
     Vec3 p = peer_pos(peer);
     double eye[3] = {p.x, p.y + 1.5, p.z}, dir[3] = {std::sin(yaw), 0, std::cos(yaw)};
     bool flat = true;
@@ -1445,7 +1675,20 @@ const Placed* target_of(uint8_t* peer, double yaw) {
         who.push_back(&x);
     }
     int i = L::pick_target(t, eye, dir);
-    return i < 0 ? nullptr : who[size_t(i)];
+    if (i >= 0) return who[size_t(i)];
+    if (!worn) return nullptr;
+    // Nothing of ours: a worn stock part you look at closely (2.5 m, a tight aim, so the use key mostly stays the
+    // game's own near seats and doors).
+    std::vector<L::Target> wt;
+    std::vector<const WornSeen*> wwho;
+    for (const auto& x : T.worn) {
+        if (dist2(x.at, p) > 4 * 4) continue;
+        wt.push_back({x.at.x, flat ? eye[1] : x.at.y, x.at.z, 0.45});
+        wwho.push_back(&x);
+    }
+    int k = L::pick_target(wt, eye, dir, 2.5);
+    if (k >= 0) *worn = wwho[size_t(k)];
+    return nullptr;
 }
 L::BenchStore& store_of(const Placed& p) { return T.world.stores[p.key]; }
 // The open part menu a request names, if that part still stands and the player is close enough.
@@ -1491,15 +1734,85 @@ std::string inputs_text(const L::Recipe& r, const std::vector<L::Have>& have) {
 }
 
 L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Placed& p);
+// ------------------------------------------------------------------ APOC_WEAR: a worn stock part's menu and repair
+std::string pct_worn(const L::Wear& w) { char b[16]; std::snprintf(b, sizeof b, "%.0f%%", 100 * L::wear_fraction(w)); return b; }
+const WornSeen* worn_by(int32_t vehicle, int32_t component) {
+    for (const auto& w : T.worn) if (w.vehicle == vehicle && w.component == component) return &w;
+    return nullptr;
+}
+const WornSeen* worn_panel_part(uint8_t* peer, const L::Request& q) {
+    if (!q.panel) return nullptr;
+    const WornSeen* w = worn_by(q.pa, q.pb);
+    return w && dist2(w->at, peer_pos(peer)) < 6.5 * 6.5 ? w : nullptr;
+}
+// What its wear does now, in words.
+std::string effect_text(const L::Wear& w, L::WearKind k) {
+    L::WearFx fx = L::wear_fx(w, k);
+    char b[200];
+    switch (k) {
+        case L::WearKind::Engine:
+            std::snprintf(b, sizeof b, "Power %.0f%%%s%s", fx.power * 100, fx.misfire_rate > 0 ? (", misfires " + std::to_string(int(std::lround(fx.misfire_rate * L::kMisfireSeconds * 100))) + "% of the time").c_str() : "",
+                          fx.stall_rate > 0 ? ", can stall" : "");
+            return b;
+        case L::WearKind::Gearbox: std::snprintf(b, sizeof b, fx.slip > 0 ? "Slips %.0f%%" : "Holds its drive", fx.slip * 100); return b;
+        case L::WearKind::Battery: std::snprintf(b, sizeof b, "Holds %.0f%% of its charge", fx.capacity * 100); return b;
+        case L::WearKind::Alternator: std::snprintf(b, sizeof b, "Charges at %.0f%%", std::min(1.0, fx.power) * 100); return b;
+        default: return "Wears with use; no effect on how it runs yet";
+    }
+}
+// One repair row: grade, condition, what it does now, the cost (scaled to the wear) and whether a bench is close.
+L::Row repair_row(const WornSeen& e, const L::Wear& w, Vec3 at, const std::vector<L::Have>& have) {
+    bool bench = bench_for(at, L::Bench::MachineShop, true) || bench_for(at, L::Bench::Workbench, true);
+    std::vector<L::Stack> cost = L::repair_cost_for(w, e.kind);
+    std::string c;
+    bool ok = !cost.empty() && bench;
+    for (const auto& st : cost) { c += (c.empty() ? "" : ", ") + std::to_string(st.count) + " " + name_of(st.id); if (L::count_of(have, st.id) < st.count) ok = false; }
+    char b[320];
+    std::snprintf(b, sizeof b, "%s, %.0f%% condition (repairs to %.0f%%). %s. %s%s", L::quality_name(w.quality), w.condition, w.top, effect_text(w, e.kind).c_str(),
+                  cost.empty() ? "Good as it gets." : ("Costs " + c + ".").c_str(), bench || cost.empty() ? "" : " Needs a Workbench or Machine Shop here.");
+    return {e.name, b, "Repair", L::Act::Repair, e.vehicle, e.component, ok, ""};
+}
+// Look + E at a worn stock part: its condition, grade and the repair.
+L::Screen worn_panel(uint8_t* peer, const WornSeen& e) {
+    L::Screen s;
+    s.panel = true; s.any = true; s.title = e.name;
+    auto w = T.world.wear.find(e.key);
+    if (w == T.world.wear.end()) { w = T.world.wear.emplace(e.key, fresh_wear(e.key, e.id, e.tier)).first; T.dirty = true; }   // looked at before it ever ran
+    const L::Wear& x = w->second;
+    L::QualityStats q = L::quality_stats(x.quality);
+    L::Tab main{L::wear_kind_name(e.kind), {}};
+    auto info = [&](const std::string& label, const std::string& detail) { main.rows.push_back({label, detail, "", L::Act::None, 0, 0, false, ""}); };
+    char b[200];
+    std::snprintf(b, sizeof b, "%.0f%% condition, %s worn", x.condition, pct_worn(x).c_str());
+    info(std::string(L::quality_name(x.quality)) + " " + L::wear_kind_name(e.kind), b);
+    std::snprintf(b, sizeof b, "Grade: power x%.2f, wears %s, repairs back to %.0f%% (%d repair%s so far)", q.power,
+                  L::reliability(x.quality) < 1 ? "slower" : L::reliability(x.quality) > 1 ? "faster" : "normally", x.top, x.repairs, x.repairs == 1 ? "" : "s");
+    info("Now: " + effect_text(x, e.kind), b);
+    std::snprintf(b, sizeof b, "%.1f hours of use", x.hours);
+    info("Used", b);
+    std::vector<L::Have> have = haves_of(carried(peer_inventory(peer)));
+    main.rows.push_back(repair_row(e, x, peer_pos(peer), have));
+    s.tabs.push_back(std::move(main));
+    s.footer = "Wear: engines lose power and misfire, gearboxes slip, batteries hold less. Repair at a Workbench or Machine Shop.";
+    return s;
+}
+
 // `look`: the player's facing (for the look target without the view binding); `menu`: the part menu he has open.
 L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open, double look = 0, const L::Request* menu = nullptr) {
     L::Screen s;
-    const Placed* target = target_of(peer, look);
+    const WornSeen* worn_target = nullptr;
+    const Placed* target = target_of(peer, look, &worn_target);
     if (open && menu && menu->panel) {
         if (const Placed* p = panel_part(peer, *menu)) s = build_panel(scene, peer, peer_id, *p);
+        else if (const WornSeen* w = worn_panel_part(peer, *menu)) s = worn_panel(peer, *w);
         else { s.panel = true; s.title = "Too far away"; s.tabs.push_back({"Menu", {{"You moved away from it", "Walk back, look at it and press the use key again.", "", L::Act::None, 0, 0, false, ""}}}); }
     }
     if (target) { s.target = shown(*target); s.ta = target->vehicle; s.tb = target->component; }
+    else if (worn_target) {
+        auto w = T.world.wear.find(worn_target->key);
+        s.target = worn_target->name + (w == T.world.wear.end() ? std::string(" (condition)") : " (" + std::string(L::quality_name(w->second.quality)) + ", " + pct_worn(w->second) + " worn)");
+        s.ta = worn_target->vehicle; s.tb = worn_target->component;
+    }
     auto t = T.toasts.find(peer_id);
     if (t != T.toasts.end() && t->second.until > seconds_now()) s.status = t->second.text;
     if (s.panel) return s;
@@ -1613,25 +1926,16 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
     if (farm.rows.empty()) farm.rows.push_back({"No planter here", "Place a Planter Bed and stand next to it.", "", L::Act::None, 0, 0, false, ""});
     s.tabs.push_back(std::move(farm));
 
-    // Repair: engines with wear near you.
+    // Repair: worn stock parts near you (APOC_WEAR).
     L::Tab fix{"Repair", {}};
-    bool repair_bench = bench_for(at, L::Bench::MachineShop, true) || bench_for(at, L::Bench::Workbench, true);
-    for (const auto& e : T.engines) {
+    for (const auto& e : T.worn) {
         if (dist2(e.at, at) > 8 * 8) continue;
         auto w = T.world.wear.find(e.key);
         if (w == T.world.wear.end()) continue;
-        std::vector<L::Stack> cost = L::repair_cost(w->second, true);
-        std::string c;
-        bool ok = !cost.empty() && repair_bench;
-        for (const auto& st : cost) { c += (c.empty() ? "" : ", ") + std::to_string(st.count) + " " + name_of(st.id); if (L::count_of(have, st.id) < st.count) ok = false; }
-        char b[200];
-        std::snprintf(b, sizeof b, "%s, %.0f%% (repairs to %.0f%%). %s%s", L::quality_name(w->second.quality), w->second.condition, w->second.top,
-                      cost.empty() ? "Good as it gets." : ("Costs " + c + ".").c_str(), repair_bench ? "" : " Needs a Workbench or Machine Shop here.");
-        int32_t vid = 0, cid = 0;
-        std::sscanf(e.key.c_str(), "v%d/c%d", &vid, &cid);
-        fix.rows.push_back({e.name, b, "Repair", L::Act::Repair, vid, cid, ok, ""});
+        fix.rows.push_back(repair_row(e, w->second, at, have));
+        if (fix.rows.size() > 40) break;
     }
-    if (fix.rows.empty()) fix.rows.push_back({"No worn engines near you", "Engines get a condition once they run. Stand by the vehicle.", "", L::Act::None, 0, 0, false, ""});
+    if (fix.rows.empty()) fix.rows.push_back({"No worn parts near you", "Engines, gearboxes, wheels, alternators, pumps and batteries get a condition once they're used. Stand by the vehicle.", "", L::Act::None, 0, 0, false, ""});
     s.tabs.push_back(std::move(fix));
 
     // World: settings and facts.
@@ -2008,13 +2312,16 @@ void harvest(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q
     else toast(peer_id, "Cleared the dead crop.");
 }
 
-void repair_engine(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+void repair_part(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
     (void)scene;
     Vec3 at = peer_pos(peer);
     if (!bench_for(at, L::Bench::MachineShop, true) && !bench_for(at, L::Bench::Workbench, true)) { toast(peer_id, "Repairs need a Workbench or a powered Machine Shop here."); return; }
     auto w = T.world.wear.find(key_of(q.a, q.b));
     if (w == T.world.wear.end()) return;
-    std::vector<L::Stack> cost = L::repair_cost(w->second, true);
+    const WornSeen* seen = worn_by(q.a, q.b);
+    if (seen && dist2(seen->at, at) > 9 * 9) { toast(peer_id, "Get closer to it to repair it."); return; }
+    L::WearKind kind = seen ? seen->kind : L::WearKind::Engine;
+    std::vector<L::Stack> cost = L::repair_cost_for(w->second, kind);
     if (cost.empty()) return;
     uint8_t* inventory = peer_inventory(peer);
     std::vector<Carried> carry = carried(inventory);
@@ -2024,6 +2331,7 @@ void repair_engine(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Requ
     take_items(inventory, carry, take);
     L::repair(w->second);
     T.dirty = true;
+    log(0, "APOC_WEAR repair=%s kind=%s condition=%.0f top=%.0f peer=%d", w->first.c_str(), L::wear_kind_name(kind), w->second.condition, w->second.top, peer_id);
     char b[120];
     std::snprintf(b, sizeof b, "Repaired to %.0f%%. Next time it only goes to %.0f%%.", w->second.condition, w->second.top);
     toast(peer_id, b);
@@ -2061,7 +2369,7 @@ void run_request(uint8_t* scene, int32_t peer_id, const L::Request& q) {
         case L::Act::Plant: plant(scene, peer, peer_id, q); break;
         case L::Act::Water: water(scene, peer, peer_id, q); break;
         case L::Act::Harvest: harvest(scene, peer, peer_id, q); break;
-        case L::Act::Repair: repair_engine(scene, peer, peer_id, q); break;
+        case L::Act::Repair: repair_part(scene, peer, peer_id, q); break;
         case L::Act::ToggleLoot: toggle_loot(peer_id); break;
         case L::Act::Cancel: cancel(peer_id, q); break;
         case L::Act::PutIn: put_in(scene, peer, peer_id, q); break;
@@ -2404,8 +2712,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
             const uint8_t* pd = defs[size_t(roll() % defs.size())];
             std::string pid = T.def_ids[pd];
             if (pid != "vehicle_editor_add_component" && !T.def_is_part.empty()) {
-                T.pending_quality[pid].push_back(L::roll_found(roll(), false));
-                give(scene, pid, 1, drop);
+                give(scene, pid, 1, drop);   // no crafted grade: it rolls a found grade and comes pre-worn once fitted
                 toast(peer_id, "Pulled a " + name_of(pid) + " loose (well used).");
             }
         }
@@ -3434,6 +3741,7 @@ void remove_hooks() {
     h_part_add.remove((void*)&hk_part_add);
     h_inv_add.remove((void*)&hk_inv_add);
     h_tick.remove((void*)&hk_tick);
+    wearglue::remove();
 }
 
 void install() {
@@ -3528,6 +3836,7 @@ void install() {
         }
         melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
         pose::install();    // client held poses: each tool and weapon its own hold and swing (every PC)
+        wearglue::install();    // APOC_WEAR: worn engines, gearboxes and alternators scale their own outputs (host)
         steamglue::install();   // modular steam: contents and shaft functions, the impeller tick (host)
         waterglue::install();   // water: the weather read, on the steam glue's content and shaft functions (host)
         {   // Stripped props break and go (needs gathering's raycast); damage first is optional.

@@ -145,6 +145,76 @@ int main() {
         CHECK(!repair_cost(bad, true).empty() && repair_cost(Wear{}, true).empty());
     }
 
+    // ---- APOC_WEAR: real wear on stock mechanical parts
+    {
+        CHECK(wear_kind("engine") == WearKind::Engine && wear_kind("jet_engine_combustion") == WearKind::Engine);
+        CHECK(wear_kind("gearbox") == WearKind::Gearbox && wear_kind("gearbox_b") == WearKind::Gearbox && wear_kind("differential_gearbox") == WearKind::Differential);
+        CHECK(wear_kind("roller_wheel_fixed_small") == WearKind::Wheel && wear_kind("wheel") == WearKind::Wheel && wear_kind("battery") == WearKind::Battery);
+        CHECK(wear_kind("alternator") == WearKind::Alternator && wear_kind("gas_pump_centrifugal") == WearKind::Turbo && wear_kind("liquid_pump") == WearKind::Pump);
+        CHECK(wear_kind("seat") == WearKind::None && wear_kind("gas_tank") == WearKind::None);
+        auto at = [](Quality q, double condition) { Wear w; w.quality = q; w.condition = condition; return w; };
+        // New Standard: full power, no misfires, no slip, full battery.
+        WearFx n = wear_fx(at(Quality::Standard, 100), WearKind::Engine);
+        CHECK(std::fabs(n.power - 1) < 1e-9 && n.misfire_rate == 0 && n.stall_rate == 0);
+        CHECK(wear_fx(at(Quality::Standard, 100), WearKind::Gearbox).slip == 0 && wear_fx(at(Quality::Standard, 100), WearKind::Battery).capacity == 1);
+        // Nate's numbers: 100% wear = 60% power, about 5% of the time misfiring (Standard).
+        WearFx dead = wear_fx(at(Quality::Standard, 0), WearKind::Engine);
+        CHECK(std::fabs(dead.power - 0.6) < 1e-9);
+        CHECK(std::fabs(dead.misfire_rate * kMisfireSeconds - 0.05) < 1e-9 && dead.stall_rate > 0 && dead.stall_rate < 0.01);
+        // Power falls steadily with wear; misfires only past 30%; stalls only past 85%.
+        double last = 2;
+        for (int c = 100; c >= 0; c -= 10) { double p = wear_fx(at(Quality::Standard, c), WearKind::Engine).power; CHECK(p < last + 1e-12); last = p; }
+        CHECK(wear_fx(at(Quality::Standard, 71), WearKind::Engine).misfire_rate == 0 && wear_fx(at(Quality::Standard, 60), WearKind::Engine).misfire_rate > 0);
+        CHECK(wear_fx(at(Quality::Standard, 20), WearKind::Engine).stall_rate == 0 && wear_fx(at(Quality::Standard, 10), WearKind::Engine).stall_rate > 0);
+        // Grades: a few percent of power each way, and reliability (Military misfires less, Junk more, capped).
+        CHECK(wear_fx(at(Quality::Military, 100), WearKind::Engine).power > 1.05 && wear_fx(at(Quality::Junk, 100), WearKind::Engine).power < 0.9);
+        CHECK(wear_fx(at(Quality::Military, 0), WearKind::Engine).misfire_rate < dead.misfire_rate && wear_fx(at(Quality::Junk, 0), WearKind::Engine).misfire_rate > dead.misfire_rate);
+        CHECK(wear_fx(at(Quality::Junk, 0), WearKind::Engine).misfire_rate * kMisfireSeconds <= 0.08 + 1e-12);
+        // Gearbox slip, battery capacity, alternator output at full wear; wheels have no output to scale.
+        CHECK(std::fabs(wear_fx(at(Quality::Standard, 0), WearKind::Gearbox).slip - 0.25) < 1e-9);
+        CHECK(std::fabs(wear_fx(at(Quality::Standard, 0), WearKind::Battery).capacity - 0.6) < 1e-9);
+        CHECK(std::fabs(wear_fx(at(Quality::Standard, 0), WearKind::Alternator).power - 0.6) < 1e-9);
+        WearFx wheel = wear_fx(at(Quality::Standard, 0), WearKind::Wheel);
+        CHECK(wheel.power == 1 && wheel.slip == 0 && wheel.capacity == 1 && wheel.misfire_rate == 0);
+        // Scaling the engine's push: drive is scaled, drag passes, a misfire gives nothing.
+        CHECK(std::fabs(scale_gain(1.0, 3.0, 10, 0.6, false) - 2.2) < 1e-9);    // +2 rev/s drive at 60% = +1.2
+        CHECK(scale_gain(1.0, 0.5, 10, 0.6, false) == 0.5);                     // slowing: untouched
+        CHECK(scale_gain(1.0, 3.0, 10, 0.6, true) == 1.0);                      // misfire: no drive
+        CHECK(std::fabs(scale_gain(-1.0, -3.0, -10, 0.5, false) - -2.0) < 1e-9);  // turning backwards: same rule
+        CHECK(std::fabs(scale_gain(0, 2, 0, 0.5, false) - 1) < 1e-9);           // from standstill
+        CHECK(scale_gain(NAN, 2, 0, 0.5, false) == 2);
+        CHECK(std::fabs(slipped_clutch(1.0, 0.25) - 0.75) < 1e-12 && slipped_clutch(0.0, 0.25) == 0 && slipped_clutch(1.0, 5) > 0.09);
+        CHECK(battery_cap(90, 100, 0.6) == 60 && battery_cap(40, 100, 0.6) == 40 && battery_cap(90, 0, 0.6) == 90);
+        // Battery wear: 500 full cycles from new to worn out (Standard).
+        Wear b; for (int i = 0; i < 500; ++i) battery_wear(b, 2.0, 3600);
+        CHECK(b.condition < 1 && b.condition >= 0);
+        Wear b2; for (int i = 0; i < 250; ++i) battery_wear(b2, 2.0, 3600);
+        CHECK(std::fabs(b2.condition - 50) < 1e-6);
+        // Wear rates by kind: gearboxes outlast engines; a part that wears slower lasts longer.
+        Wear e, g;
+        for (int s = 0; s < 30 * 3600; s += 10) { wear_tick(e, 10 * wear_rate(WearKind::Engine), 1.0, 0); wear_tick(g, 10 * wear_rate(WearKind::Gearbox), 1.0, 0); }
+        CHECK(g.condition > e.condition && e.condition < 55 && g.condition > 60);
+        // Found parts come pre-worn, better at higher tiers, never over the grade's top.
+        double lo_sum = 0, hi_sum = 0;
+        for (uint64_t r = 0; r < 2000; ++r) {
+            double lo = found_condition(Quality::Standard, r, 0), hi = found_condition(Quality::Standard, r, 5);
+            CHECK(lo >= 35 - 1e-9 && lo <= 80 + 1e-9 && hi >= 55 - 1e-9 && hi <= 95 + 1e-9);
+            CHECK(found_condition(Quality::Junk, r, 5) <= quality_stats(Quality::Junk).top_condition);
+            lo_sum += lo; hi_sum += hi;
+        }
+        CHECK(hi_sum > lo_sum * 1.2);
+        // Repairs: scaled to the wear, the right materials per kind, nothing when new.
+        Wear half = at(Quality::Standard, 50), most = at(Quality::Standard, 5);
+        auto total = [](const std::vector<Stack>& c) { int n = 0; for (const auto& s : c) n += s.count; return n; };
+        CHECK(total(repair_cost_for(most, WearKind::Engine)) > total(repair_cost_for(half, WearKind::Engine)));
+        CHECK(repair_cost_for(at(Quality::Standard, 100), WearKind::Wheel).empty());
+        auto has = [](const std::vector<Stack>& c, const char* id) { for (const auto& s : c) if (s.id == id) return true; return false; };
+        CHECK(has(repair_cost_for(half, WearKind::Engine), "apoc_lubricant") && has(repair_cost_for(half, WearKind::Wheel), "apoc_rubber"));
+        CHECK(has(repair_cost_for(half, WearKind::Battery), "apoc_copper") && has(repair_cost_for(half, WearKind::Alternator), "apoc_wiring"));
+        for (int k = 0; k < int(WearKind::Count); ++k) for (const auto& st : repair_cost_for(half, WearKind(k))) CHECK(material(st.id) != nullptr);
+        CHECK(std::string(wear_kind_name(WearKind::Battery)) == "Battery" && std::string(wear_kind_name(WearKind(99))) == "Part");
+    }
+
     // ---- gathering
     {
         int deposits = 0, n = 0;
