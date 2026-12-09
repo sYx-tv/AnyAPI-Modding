@@ -1918,8 +1918,201 @@ uint32_t on_input(const AnyInputV1* e, void*) {
     return 1;
 }
 
+// ================================================================== melee feel (client hooks, every PC)
+// Player melee is decided on the swinging player's own client (atlas: the host applies the reported damage
+// unchecked), so these hooks run on every PC, host included, on the client's main thread. Our items are found by
+// the id of the client item's definition (read each time: the client's definition container is not the host's).
+//  - tick_active (melee slot 8, every frame for a held melee item): installs the class hooks below, lazily, from
+//    the live item's own method table (the knife and machete classes have no unique code to be found by).
+//  - get_damage (slot 84) and the swing speed (slot 88), one hook per class cell: the class's number scaled to ours.
+//  - the stab (slot 89, stripped): it loads its reach, interaction_range = 1.8, from one constant in its own code
+//    blob (0.2.0: movsd at +0x5f, verified by pattern and value); for one of our items the constant holds our reach
+//    for the length of the call (ray length, nearest-hit distance and raycast all read that one local).
+namespace melee {
+constexpr ptrdiff_t client_item_definition = 40;   // client_scene.item_world.m_definition (0.2.0 types.json)
+using stab_t = void (*)(void*, void*, void*, void*, void*, void*, void*);
+using tick_active_t = void (*)(void*, void*, void*, void*, void*, void*, void*, void*);
+using getter_t = void (*)(double* ret, uint8_t* self);
+
+anymaker::cell_hook h_tick_active, h_stab;
+struct Getter { std::atomic<void**> cell{nullptr}; anymaker::cell_hook hook; };
+constexpr int kMaxCells = 8;
+Getter g_damage[kMaxCells], g_speed[kMaxCells];
+std::mutex g_install_mutex;
+double* g_reach = nullptr;                          // the stab's 1.8 constant, writable, or nullptr (reach off)
+std::atomic<int> g_logs{40};
+
+struct Ours { const L::MeleeDef* def = nullptr; std::string id, cls; };
+Ours identify(const uint8_t* self) {
+    Ours o;
+    if (!anymaker::readable(self, size_t(client_item_definition + 8))) return o;
+    const uint8_t* def = rd<const uint8_t*>(self, client_item_definition);
+    if (!anymaker::readable(def, size_t(off::item_class + 16))) return o;
+    o.id = read_string(def + off::item_id);
+    if (o.id.rfind("apoc_", 0) != 0 || !(o.def = L::melee_def(o.id))) { o.def = nullptr; return o; }
+    o.cls = read_string(def + off::item_class);
+    return o;
+}
+// The call cell at `slot` of a live object's method table (object +0: typeinfo, typeinfo +0x80: the table).
+void** method_cell(const uint8_t* self, int slot) {
+    if (!anymaker::readable(self, 8)) return nullptr;
+    const uint8_t* ti = rd<const uint8_t*>(self, 0);
+    if (!anymaker::readable(ti, 0x88)) return nullptr;
+    void* const* table = rd<void* const*>(ti, 0x80);
+    if (!anymaker::readable(table, size_t(8 * (slot + 1)))) return nullptr;
+    auto** cell = static_cast<void**>(table[slot]);
+    return anymaker::readable(cell, 8) && route::executable(*cell) ? cell : nullptr;
+}
+// The original behind the cell this object reached us through (or any hooked class's, as the getters share a shape).
+getter_t original_of(Getter* hooks, const uint8_t* self, int slot) {
+    void** c = method_cell(self, slot);
+    getter_t any = nullptr;
+    for (int i = 0; i < kMaxCells; ++i) {
+        void** hc = hooks[i].cell.load();
+        auto* orig = reinterpret_cast<getter_t>(hooks[i].hook.original);
+        if (!hc || !orig) continue;
+        if (hc == c) return orig;
+        if (!any) any = orig;
+    }
+    return any;
+}
+// The helpers hold the strings; the hooks around them hold only plain values (MSVC: __try can't unwind objects).
+void adjust_damage(double* ret, const uint8_t* self) {
+    Ours o = identify(self);
+    if (!o.def) return;
+    double game = *ret;
+    *ret = L::melee_damage(*o.def, o.cls, game);
+    if (g_logs.fetch_sub(1) > 0) log(0, "APOC_MELEE damage id=%s class=%s game=%.3f ours=%.3f", o.id.c_str(), o.cls.c_str(), game, *ret);
+}
+void adjust_speed(double* ret, const uint8_t* self) {
+    Ours o = identify(self);
+    if (o.def) *ret = L::melee_speed(*o.def, *ret);
+}
+void hk_damage(double* ret, uint8_t* self) {
+    getter_t orig = original_of(g_damage, self, bind::melee_slot_get_damage);
+    if (!orig) { if (ret) *ret = 0.35; return; }
+    orig(ret, self);
+    if (g_stop || !ret) return;
+    APOC_TRY { adjust_damage(ret, self); } APOC_EXCEPT {}
+}
+void hk_speed(double* ret, uint8_t* self) {
+    getter_t orig = original_of(g_speed, self, bind::melee_slot_get_speed);
+    if (!orig) { if (ret) *ret = 1.0; return; }
+    orig(ret, self);
+    if (g_stop || !ret) return;
+    APOC_TRY { adjust_speed(ret, self); } APOC_EXCEPT {}
+}
+bool hooked(Getter* hooks, void** c) {
+    for (int i = 0; i < kMaxCells; ++i) if (hooks[i].cell.load() == c) return true;
+    return false;
+}
+void ensure_class_hooks(const uint8_t* self, const Ours& o) {
+    struct { Getter* hooks; int slot; void* fn; const char* what; } kinds[] = {
+        {g_damage, bind::melee_slot_get_damage, (void*)&hk_damage, "get_damage"},
+        {g_speed, bind::melee_slot_get_speed, (void*)&hk_speed, "get_speed"},
+    };
+    for (auto& k : kinds) {
+        void** c = method_cell(self, k.slot);
+        if (!c || hooked(k.hooks, c)) continue;
+        std::lock_guard<std::mutex> lock(g_install_mutex);
+        if (hooked(k.hooks, c) || g_stop) continue;
+        int free = -1;
+        for (int i = 0; i < kMaxCells && free < 0; ++i) if (!k.hooks[i].cell.load()) free = i;
+        if (free < 0) { if (g_logs.fetch_sub(1) > 0) log(1, "APOC_MELEE %s class=%s no room for another class hook", k.what, o.cls.c_str()); continue; }
+        Getter& g = k.hooks[free];
+        // Published first: the hook skips an entry until its `original` is set. A failed install leaves the entry
+        // with no original (never called through), so that class is not tried again every frame.
+        g.cell = c;
+        bool ok = g.hook.install(c, k.fn);
+        log(ok ? 0 : 1, "APOC_HOOK melee_%s=%d class=%s (from %s)", k.what, ok ? 1 : 0, o.cls.c_str(), o.id.c_str());
+    }
+}
+void tick_check(const uint8_t* self) {
+    Ours o = identify(self);
+    if (o.def) ensure_class_hooks(self, o);
+}
+// Our item: class hooks in place, the reach constant set to ours (true: the caller puts it back).
+bool stab_prepare(const uint8_t* self) {
+    Ours o = identify(self);
+    if (!o.def) return false;
+    ensure_class_hooks(self, o);
+    *g_reach = L::melee_reach(*o.def);
+    if (g_logs.fetch_sub(1) > 0) log(0, "APOC_MELEE swing id=%s class=%s reach=%.2f", o.id.c_str(), o.cls.c_str(), *g_reach);
+    return true;
+}
+void hk_tick_active(void* self, void* a, void* b, void* c, void* d, void* e, void* f, void* g) {
+    if (!g_stop) { APOC_TRY { tick_check(static_cast<const uint8_t*>(self)); } APOC_EXCEPT {} }
+    reinterpret_cast<tick_active_t>(h_tick_active.original)(self, a, b, c, d, e, f, g);
+}
+void hk_stab(void* ret, void* self, void* a, void* b, void* c, void* d, void* e) {
+    bool set = false;
+    if (!g_stop && g_reach) { APOC_TRY { set = stab_prepare(static_cast<const uint8_t*>(self)); } APOC_EXCEPT { set = true; } }
+    reinterpret_cast<stab_t>(h_stab.original)(ret, self, a, b, c, d, e);
+    if (set) *g_reach = L::kStockReach;
+}
+// The stab's reach constant: `movsd xmm0, [rip+d]` then `movsd [rsp+x], xmm0` near the top, the constant 1.8 and
+// inside the function's blob. Exactly one such load, or nothing.
+double* find_reach(uint8_t* entry) {
+    constexpr int kScan = 0x140, kBlob = 0x4000;
+    if (!anymaker::readable(entry, kScan + 16)) return nullptr;
+    double* found = nullptr;
+    int n = 0;
+    for (int k = 0; k < kScan; ++k) {
+        const uint8_t* p = entry + k;
+        if (!(p[0] == 0xf2 && p[1] == 0x0f && p[2] == 0x10 && p[3] == 0x05 && p[8] == 0xf2 && p[9] == 0x0f && p[10] == 0x11 && p[11] == 0x84 && p[12] == 0x24)) continue;
+        int32_t disp; std::memcpy(&disp, p + 4, 4);
+        uint8_t* at = const_cast<uint8_t*>(p) + 8 + disp;
+        if (at < entry || at + 8 > entry + kBlob || !anymaker::readable(at, 8)) continue;
+        double v; std::memcpy(&v, at, 8);
+        if (v == L::kStockReach) { found = reinterpret_cast<double*>(at); ++n; }
+    }
+    if (n != 1 || (uintptr_t(found) % 8)) return nullptr;
+    MEMORY_BASIC_INFORMATION r{};
+    if (!VirtualQuery(found, &r, sizeof r)) return nullptr;
+    const DWORD writable = PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY;
+    DWORD old = 0;
+    if (!(r.Protect & writable) && !VirtualProtect(found, 8, PAGE_EXECUTE_READWRITE, &old)) return nullptr;
+    return found;
+}
+bool cell_holds(void** cell, const void* entry) {
+    return cell && anymaker::readable(cell, 8) && (*cell == entry || route::in_other_module(*cell));
+}
+void install() {
+    void* tick_fn = route::function(bind::melee_tick_active);
+    void** tick_cell = route::cell(bind::melee_tick_active);
+    bool tick_ok = tick_fn && cell_holds(tick_cell, tick_fn) && h_tick_active.install(tick_cell, (void*)&hk_tick_active);
+    auto* stab_fn = static_cast<uint8_t*>(route::function(bind::melee_stab));
+    void** stab_cell = route::cell(bind::melee_stab);
+    g_reach = stab_fn ? find_reach(stab_fn) : nullptr;
+    bool stab_ok = stab_fn && cell_holds(stab_cell, stab_fn) && h_stab.install(stab_cell, (void*)&hk_stab);
+    if (!stab_ok) g_reach = nullptr;
+    log(tick_ok ? 0 : 1, "APOC_HOOK melee_tick=%d (fn=%d cell=%d) melee_damage=%d melee_speed=%d (lazy, per class, on first sight)", tick_ok ? 1 : 0,
+        !!tick_fn, !!tick_cell, tick_ok ? 1 : 0, tick_ok ? 1 : 0);
+    log(stab_ok && g_reach ? 0 : 1, "APOC_HOOK melee_reach=%d (stab fn=%d cell=%d hooked=%d constant=%d)", stab_ok && g_reach ? 1 : 0, !!stab_fn, !!stab_cell,
+        stab_ok ? 1 : 0, g_reach ? 1 : 0);
+    if (stab_ok || tick_ok) {
+        std::string table;
+        for (const auto& m : L::kMelee) {
+            char b[96]; std::snprintf(b, sizeof b, " %s=%.2f/%.1fm/x%.2f", m.id + 5, m.damage, m.reach, m.speed);
+            table += b;
+        }
+        log(0, "APOC_MELEE table (damage/reach/speed):%s", table.c_str());
+    }
+}
+void remove() {
+    h_stab.remove((void*)&hk_stab);
+    h_tick_active.remove((void*)&hk_tick_active);
+    for (int i = 0; i < kMaxCells; ++i) {
+        g_damage[i].hook.remove((void*)&hk_damage);
+        g_speed[i].hook.remove((void*)&hk_speed);
+    }
+    if (g_reach) *g_reach = L::kStockReach;
+}
+}  // namespace melee
+
 // ================================================================== install (background thread)
 void remove_hooks() {
+    melee::remove();
     h_loot.remove((void*)&hk_loot);
     h_melee.remove((void*)&hk_melee);
     h_ammo_init.remove((void*)&hk_ammo_init);
@@ -2008,6 +2201,7 @@ void install() {
             bool ok = c && h_loot.install(c, (void*)&hk_loot);
             log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
         }
+        melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
         pins::client_ref = static_cast<uint8_t**>(global(bind::g_client));
         g_rate_globals[0] = static_cast<double*>(global(bind::g_infection_max_seconds));
         g_rate_globals[1] = static_cast<double*>(global(bind::g_temp_cold_max_seconds));

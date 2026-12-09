@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -109,8 +110,9 @@ enum class Tool { None, Axe, Pickaxe, Sledge, Chainsaw, Wrench, Grinder, Torch, 
 struct ToolDef {
     const char* id; const char* name; const char* text; const char* template_class; Tool tool; int tier; const char* loot_group; double spawn;
 };
-// Damage comes from the template class (player swing: knife 0.35, machete 0.55, axe 0.75; atlas items), so the
-// weapons use the hardest-hitting class that fits. Per-item damage and reach need a client melee hook (not yet).
+// The template class sets the look of the swing (melee_axe: the two-handed overhead chop, its own get_item_pose and
+// get_hands_pose; melee_knife and melee_machete: the base one-handed melee pose) and the hit sounds. Damage, reach
+// and swing speed are per item (kMelee below, applied by the client melee hooks in anyapocalypse_mod.cpp).
 inline constexpr ToolDef kTools[] = {
     {"apoc_pickaxe", "Pickaxe", "Mines rock and ore. Hit stone and outcrops.", "melee_axe", Tool::Pickaxe, 1, "construction", 0.05},
     {"apoc_sledgehammer", "Sledgehammer", "Breaks rock fast, gives less ore. Also a brutal weapon.", "melee_axe", Tool::Sledge, 1, "construction", 0.05},
@@ -124,6 +126,60 @@ inline constexpr ToolDef kTools[] = {
     {"apoc_cleaver", "Scrap Cleaver", "A sharpened slab of scrap.", "melee_machete", Tool::None, 1, "weapons", 0.04},
 };
 inline constexpr int kToolCount = int(sizeof(kTools) / sizeof(kTools[0]));
+
+// ------------------------------------------------------------------ melee feel (client hooks, every PC)
+// Player melee runs on the swinging player's own client: the stab routine casts a ray `reach` metres long (stock
+// 1.8 for every class) and reports get_damage() to the host, which applies it unchecked. Stock player damage
+// (atlas, 0.2.0 reference): knife 0.35, machete 0.55, axe 0.75. Swing speed is a multiplier on the class's own
+// animation rate (the class's get_speed slot: 1 = stock); the swing pose itself comes from the template class.
+enum class Pose { OneHanded, TwoHandedChop };      // base melee pose (knife, machete) | melee_axe chop
+struct MeleeDef { const char* id; double damage; double reach; double speed; Pose pose; };
+inline constexpr double kStockReach = 1.8;
+inline constexpr double kMinReach = 1.2, kMaxReach = 3.2, kMinDamage = 0.05, kMaxDamage = 1.5, kMinSpeed = 0.5, kMaxSpeed = 1.6;
+inline constexpr MeleeDef kMelee[] = {
+    {"apoc_pickaxe",       0.70, 1.9, 0.85, Pose::TwoHandedChop},   // heavy point, a touch slower than an axe
+    {"apoc_sledgehammer",  0.95, 2.0, 0.65, Pose::TwoHandedChop},   // hardest hit, slowest swing
+    {"apoc_chainsaw",      0.80, 1.7, 1.30, Pose::OneHanded},       // fast, short bar
+    {"apoc_wrench_set",    0.30, 1.6, 1.15, Pose::OneHanded},
+    {"apoc_angle_grinder", 0.45, 1.5, 1.30, Pose::OneHanded},
+    {"apoc_cutting_torch", 0.40, 1.4, 1.00, Pose::OneHanded},       // short flame
+    {"apoc_pry_bar",       0.50, 2.0, 1.00, Pose::OneHanded},
+    {"apoc_pipe_club",     0.60, 2.0, 0.90, Pose::OneHanded},
+    {"apoc_spear",         0.55, 2.8, 0.90, Pose::OneHanded},       // keeps them at arm's length
+    {"apoc_cleaver",       0.70, 1.7, 1.15, Pose::OneHanded},
+};
+inline constexpr int kMeleeCount = int(sizeof(kMelee) / sizeof(kMelee[0]));
+inline const MeleeDef* melee_def(std::string_view id) {
+    for (const auto& m : kMelee) if (id == m.id) return &m;
+    return nullptr;
+}
+inline int melee_index(std::string_view id) {
+    for (int i = 0; i < kMeleeCount; ++i) if (id == kMelee[i].id) return i;
+    return -1;
+}
+// A stock melee class's player damage (its primary swing), 0 when unknown.
+inline double stock_melee_damage(std::string_view cls) {
+    if (cls == "melee_knife" || cls == "melee") return 0.35;
+    if (cls == "melee_machete") return 0.55;
+    if (cls == "melee_axe") return 0.75;
+    if (cls == "melee_penknife") return 0.15;
+    return 0;
+}
+inline double clampd(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+// What our get_damage hook returns, from what the class returned: scaled by item / class stock, so the class's
+// secondary swing keeps its own ratio. An unknown class or a nonsense input leaves the game's number alone.
+inline double melee_damage(const MeleeDef& m, std::string_view cls, double game_damage) {
+    double stock = stock_melee_damage(cls);
+    if (!(stock > 0) || !(game_damage > 0) || !(game_damage < 100)) return game_damage;
+    return game_damage * clampd(m.damage, kMinDamage, kMaxDamage) / stock;
+}
+inline double melee_speed(const MeleeDef& m, double game_speed) {
+    if (!(game_speed > 0) || !(game_speed < 100)) return game_speed;
+    return game_speed * clampd(m.speed, kMinSpeed, kMaxSpeed);
+}
+inline double melee_reach(const MeleeDef& m) { return clampd(m.reach, kMinReach, kMaxReach); }
+// The pose a class gives (what the item will look like when swung).
+inline Pose pose_of_class(std::string_view cls) { return cls == "melee_axe" ? Pose::TwoHandedChop : Pose::OneHanded; }
 
 // Improvised guns: clones of a stock gun class (the class sets the handling), cheaper and rougher.
 struct GunDef { const char* id; const char* name; const char* text; const char* template_class; int tier; };

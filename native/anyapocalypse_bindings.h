@@ -94,4 +94,15 @@ inline constexpr global_desc g_temp_cold_max_seconds{"server_scene.actor_charact
 inline constexpr global_desc g_temp_hot_max_seconds{"server_scene.actor_character.g_temp_hot_max_seconds","53 55 56 48 81 ec 70 06 00 00 48 89 8c 24 90 04 00 00 48 89 94 24 98 04 00 00 8b 81 10 0d 00 00",8936u};
 // (mat34) server_scene.vehicle.get_transform (const server_scene.vehicle) | side: server
 inline constexpr func_desc server_vehicle_get_transform{"(mat34) server_scene.vehicle.get_transform (const server_scene.vehicle)","48 83 ec 38 48 89 4c 24 20 48 89 54 24 28 48 8d 09 48 8d 92 e8 05 00 00 48 8b 05 11 00 00 00 ff",{"", {}, 0},"53 48 83 ec 30 48 89 4c 24 20 48 8d 01 48 8b 15 b4 04 00 00 48 89 4c 24 28 48 89 c1 ff 12 48 8b",1232u,22};
+// Client melee (the melee feel hooks). tick_active is the held melee item's per-frame tick, slot 8; the
+// stab is the stripped function in melee slot 89 that tick_active calls virtually (0.1.27 named it tick_stab: it
+// casts the interaction ray `interaction_range` = 1.8 m long and calls get_damage, slot 84). Their cells come
+// through the base melee typeinfo (anchor: ctor(client_scene.item_world.melee)); the code is unique for both.
+// () client_scene.item_world.melee.tick_active (client_scene.item_world.melee, client, client_scene, client_scene.actor, const mat34, const bool, const inventory_item_util.e_item_location_type, const f64) | side: client
+inline constexpr func_desc melee_tick_active{"() client_scene.item_world.melee.tick_active (client_scene.item_world.melee, client, client_scene, client_scene.actor, const mat34, const bool, const inventory_item_util.e_item_location_type, const f64)","53 55 56 57 41 54 41 55 41 56 41 57 48 81 ec 38 01 00 00 4c 8b 9c 24 a0 01 00 00 4c 8b a4 24 a8",{"", {}, 0},"48 83 ec 38 48 89 4c 24 20 48 8d 01 48 8b 15 75 00 00 00 48 89 4c 24 28 48 89 c1 ff 12 48 8b 05 6c 00 00 00 48 8b 4c 24 28 48 89 01 8b 05 46",144u,8};
+// () #fd4dd08573cc2279 () | side: shared (client melee slot 89, the stab; 0.1.27: (bool) tick_stab (melee, client, client_scene, client_scene.actor, const mat34, const bool))
+inline constexpr func_desc melee_stab{"() #fd4dd08573cc2279 ()","53 55 56 57 41 54 41 55 48 81 ec 08 0d 00 00 48 8b b4 24 60 0d 00 00 48 8b 84 24 68 0d 00 00 4c",{"", {}, 0},"48 83 ec 38 48 89 4c 24 20 48 8d 01 48 8b 15 75 00 00 00 48 89 4c 24 28 48 89 c1 ff 12 48 8b 05 6c 00 00 00 48 8b 4c 24 28 48 89 01 8b 05 46",144u,89};
+// Method slots of client_scene.item_world.melee (0.2.0 reference types.json): get_damage 84, the swing speed 88
+// (#152f1670502f8db0 base 1.0; the classes read their g_speed_default / g_speed_secondary).
+inline constexpr int melee_slot_get_damage = 84, melee_slot_get_speed = 88;
 } // namespace anyapocalypse::bind

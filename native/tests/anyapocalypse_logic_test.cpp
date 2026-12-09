@@ -262,6 +262,44 @@ int main() {
     CHECK(fuel_seconds("apoc_coal", Fuel::Coal) > 0 && fuel_seconds("apoc_log", Fuel::Coal) == 0 && fuel_seconds("apoc_diesel", Fuel::Diesel) > 0);
     CHECK(bench_fuel_seconds("apoc_log") > 0 && bench_fuel_seconds("apoc_steel") == 0);
 
+    {   // melee feel: every tool and weapon has a row, values in range, the pose matches the template class
+        std::set<std::string> seen;
+        CHECK(kMeleeCount == kToolCount);
+        for (const auto& t : kTools) {
+            const MeleeDef* m = melee_def(t.id);
+            CHECK(m && seen.insert(t.id).second);
+            if (!m) continue;
+            CHECK(m->damage >= kMinDamage && m->damage <= kMaxDamage);
+            CHECK(m->reach >= kMinReach && m->reach <= kMaxReach && melee_reach(*m) == m->reach);
+            CHECK(m->speed >= kMinSpeed && m->speed <= kMaxSpeed);
+            CHECK(m->pose == pose_of_class(t.template_class));
+            CHECK(stock_melee_damage(t.template_class) > 0);
+            CHECK(melee_index(t.id) >= 0 && &kMelee[melee_index(t.id)] == m);
+        }
+        CHECK(!melee_def("apoc_steel") && !melee_def("melee_axe") && melee_index("nope") == -1);
+        // Each item its own numbers: no two rows share damage, reach and speed all at once.
+        for (int i = 0; i < kMeleeCount; ++i)
+            for (int j = i + 1; j < kMeleeCount; ++j)
+                CHECK(!(kMelee[i].damage == kMelee[j].damage && kMelee[i].reach == kMelee[j].reach && kMelee[i].speed == kMelee[j].speed));
+        // The spear reaches clearly furthest (2.6 to 3 m), the sledge hits hardest and swings slowest.
+        const MeleeDef* spear = melee_def("apoc_spear");
+        CHECK(spear && spear->reach >= 2.6 && spear->reach <= 3.0);
+        for (const auto& m : kMelee) if (spear && &m != spear) CHECK(m.reach + 0.5 <= spear->reach);
+        const MeleeDef* sledge = melee_def("apoc_sledgehammer");
+        for (const auto& m : kMelee) if (sledge && &m != sledge) CHECK(m.damage < sledge->damage && m.speed > sledge->speed);
+        // Damage scaling: the class's own number becomes ours; the secondary swing keeps its ratio; junk passes.
+        const MeleeDef& sp = *melee_def("apoc_spear");
+        CHECK(std::fabs(melee_damage(sp, "melee_machete", 0.55) - sp.damage) < 1e-12);
+        CHECK(std::fabs(melee_damage(sp, "melee_machete", 1.10) - 2 * sp.damage) < 1e-12);
+        CHECK(std::fabs(melee_damage(*melee_def("apoc_wrench_set"), "melee_knife", 0.35) - 0.30) < 1e-12);
+        CHECK(std::fabs(melee_damage(*melee_def("apoc_sledgehammer"), "melee_axe", 0.75) - 0.95) < 1e-12);
+        CHECK(melee_damage(sp, "gun_pistol", 0.55) == 0.55 && melee_damage(sp, "melee_axe", 0) == 0 && melee_damage(sp, "melee_axe", -1) == -1);
+        CHECK(std::isnan(melee_damage(sp, "melee_axe", std::nan(""))));
+        MeleeDef wild{"x", 9, 9, 9, Pose::OneHanded};
+        CHECK(std::fabs(melee_damage(wild, "melee_knife", 0.35) - kMaxDamage) < 1e-12 && melee_reach(wild) == kMaxReach && melee_speed(wild, 1) == kMaxSpeed);
+        CHECK(std::fabs(melee_speed(*sledge, 2.0) - 1.3) < 1e-12 && melee_speed(*sledge, 0) == 0);
+        CHECK(pose_of_class("melee_axe") == Pose::TwoHandedChop && pose_of_class("melee_knife") == Pose::OneHanded);
+    }
     std::printf("anyapocalypse_logic: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     {   // item looks: mesh, hidden dynamic meshes, floor box; every item has a picked design
         const double lo[3] = {-0.1, 0, -0.05}, hi[3] = {0.1, 0.2, 0.05};
