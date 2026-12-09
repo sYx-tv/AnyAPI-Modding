@@ -20,7 +20,7 @@
 
 namespace anyapocalypse::logic {
 
-inline constexpr const char* kVersion = "0.1.2";
+inline constexpr const char* kVersion = "0.1.3";
 
 // ------------------------------------------------------------------ random numbers (deterministic, seeded)
 inline uint64_t mix(uint64_t x) {
@@ -56,7 +56,7 @@ inline constexpr Material kMaterials[] = {
     {"apoc_copper_ore", "Copper Ore", "Smelt it into Copper at a Forge.", 30, 1, "construction", 0.06, MatKind::Raw},
     {"apoc_coal", "Coal", "Burns hot. Fuel for the Forge and the Coal Generator, and makes gunpowder.", 30, 1, "construction", 0.1, MatKind::Raw},
     {"apoc_sand", "Sand", "Melts into Glass at a Forge. Goes into concrete.", 30, 0, "construction", 0.1, MatKind::Raw},
-    {"apoc_crude_oil", "Crude Oil", "Refine it into Petrol, Diesel, Lubricant and Plastic at a Refinery.", 20, 1, "mechanical", 0.05, MatKind::Raw},
+    {"apoc_crude_oil", "Crude Oil", "Refine it into Diesel, Lubricant and Plastic at a Refinery.", 20, 1, "mechanical", 0.05, MatKind::Raw},
     {"apoc_scrap_metal", "Scrap Metal", "Salvaged metal. Melt it into Steel, or use it as is for rough builds.", 40, 0, "mechanical", 0.3, MatKind::Raw},
     {"apoc_latex", "Latex", "Sap and old rubber. Makes Rubber at a Refinery.", 30, 0, "mechanical", 0.08, MatKind::Raw},
     {"apoc_cloth", "Cloth", "Rags and fibre. Bandages, clothing and bedding.", 40, 0, "clothing", 0.25, MatKind::Raw},
@@ -72,7 +72,7 @@ inline constexpr Material kMaterials[] = {
     {"apoc_electronics", "Electronics", "Boards and chips. Sensors, radios, controllers.", 20, 2, "electronics", 0.04, MatKind::Processed},
     {"apoc_gunpowder", "Gunpowder", "Makes ammunition.", 40, 2, "ammo", 0.04, MatKind::Processed},
     {"apoc_lubricant", "Lubricant", "Oil for engines and gearboxes. Repairs need it.", 20, 1, "mechanical", 0.05, MatKind::Processed},
-    {"apoc_petrol", "Petrol", "Refined fuel, in a sealed can. Fill a jerry can at the Refinery.", 10, 2, "mechanical", 0.04, MatKind::Processed},
+    // No Petrol item (Nate 2026-12-09: petrol is already in the game, in the stock gas cans).
     {"apoc_diesel", "Diesel", "Refined diesel, in a sealed can. Fill a jerry can at the Refinery.", 10, 2, "mechanical", 0.04, MatKind::Processed},
     {"apoc_biofuel", "Biofuel", "Brewed from crops or wood. Burns in the Diesel Generator.", 10, 1, "survival", 0.0, MatKind::Processed},
     {"apoc_concrete", "Concrete", "Mix for the toughest base pieces.", 20, 2, "construction", 0.03, MatKind::Processed},
@@ -180,7 +180,7 @@ inline constexpr PartDef kParts[] = {
     {"apoc_bench_forge", "Forge", "Smelts ore, scrap and sand. Burns wood, charcoal or coal you put in.", PartKind::Bench, Bench::Forge, Fuel::None, {12, 12, 12}, {90, 50, 40}, 1, 0.02, 0},
     {"apoc_bench_machine_shop", "Machine Shop", "Engines, gearboxes, turbos and wheels. Needs a running generator nearby.", PartKind::Bench, Bench::MachineShop, Fuel::None, {20, 12, 10}, {70, 90, 110}, 2, 0.015, 0},
     {"apoc_bench_electronics", "Electronics Bench", "Wiring, electronics, sensors and controllers. Needs a running generator nearby.", PartKind::Bench, Bench::Electronics, Fuel::None, {14, 10, 8}, {50, 120, 90}, 2, 0.015, 0},
-    {"apoc_bench_refinery", "Refinery", "Petrol, diesel, lubricant, plastic, rubber and gunpowder. Needs a running generator nearby.", PartKind::Bench, Bench::Refinery, Fuel::None, {14, 20, 14}, {170, 140, 40}, 2, 0.01, 0},
+    {"apoc_bench_refinery", "Refinery", "Diesel, lubricant, plastic, rubber and gunpowder. Needs a running generator nearby.", PartKind::Bench, Bench::Refinery, Fuel::None, {14, 20, 14}, {170, 140, 40}, 2, 0.01, 0},
     {"apoc_bench_gunsmith", "Gunsmith Bench", "Guns, ammunition and attachments.", PartKind::Bench, Bench::Gunsmith, Fuel::None, {16, 10, 8}, {60, 60, 66}, 2, 0.01, 0},
     {"apoc_bench_stove", "Camp Stove", "Cooks meals and boils water. Burns wood or charcoal.", PartKind::Bench, Bench::Stove, Fuel::None, {8, 8, 8}, {80, 80, 80}, 0, 0.04, 0},
     {"apoc_bench_fab_lab", "Fab Lab", "Top-tier and military gear. Needs bunker materials and a strong generator.", PartKind::Bench, Bench::FabLab, Fuel::None, {20, 14, 12}, {200, 200, 210}, 4, 0.0, 0},
@@ -304,7 +304,6 @@ inline constexpr RecipeRow kRecipes[] = {
     {"apoc_electronics", 1, Bench::Electronics, 12, false, 2, "apoc_copper:1,apoc_plastic:1,apoc_wiring:1"},
     {"apoc_wiring", 1, Bench::Hand, 4, false, 0, "apoc_copper:1"},
     // refinery
-    {"apoc_petrol", 1, Bench::Refinery, 20, false, 2, "apoc_crude_oil:2"},
     {"apoc_diesel", 1, Bench::Refinery, 20, false, 2, "apoc_crude_oil:2"},
     {"apoc_lubricant", 2, Bench::Refinery, 15, false, 1, "apoc_crude_oil:1"},
     {"apoc_plastic", 2, Bench::Refinery, 15, false, 1, "apoc_crude_oil:1"},
@@ -817,6 +816,37 @@ inline std::string clone_entry(const std::string& entry, const std::vector<std::
         if (it != v.object.end()) edits.push_back({it->second.begin, it->second.end, value});
         else added += ", \"" + key + "\": " + value;
     }
+    std::sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.begin > b.begin; });
+    std::string out = entry;
+    for (const auto& e : edits) out.replace(e.begin, e.end - e.begin, e.text);
+    out.insert(out.size() - 1, added);
+    try { assetjson::Parser(out).parse(); } catch (const std::exception&) { return {}; }
+    return out;
+}
+// Gives an item entry its own look: mesh_file, every dynamic mesh pointed at `hidden` (kept, so code that looks a
+// dynamic mesh up by id still finds it, but the template's moving parts don't show) and the floor physics box set
+// to the model's bounds. Returns "" when the text isn't one JSON object.
+inline std::string with_look(const std::string& entry, const std::string& mesh, const std::string& hidden, const double lo[3], const double hi[3]) {
+    assetjson::Value v;
+    try { v = assetjson::Parser(entry).parse(); } catch (const std::exception&) { return {}; }
+    if (v.kind != 'o' || entry.empty() || entry.back() != '}') return {};
+    struct Edit { size_t begin, end; std::string text; };
+    std::vector<Edit> edits;
+    std::string added;
+    auto q = [](const std::string& s) { std::string o = "\""; for (char c : s) o += c == '\\' ? '/' : c; return o + "\""; };
+    auto mf = v.object.find("mesh_file");
+    if (mf != v.object.end()) edits.push_back({mf->second.begin, mf->second.end, q(mesh)}); else added += ", \"mesh_file\": " + q(mesh);
+    for (const auto& d : v.get("meshes_dynamic").array) {
+        auto it = d.object.find("mesh_file");
+        if (d.kind == 'o' && it != d.object.end()) edits.push_back({it->second.begin, it->second.end, q(hidden)});
+    }
+    auto vec = [](const double* p) { char b[96]; std::snprintf(b, sizeof b, "[%.4f, %.4f, %.4f]", p[0], p[1], p[2]); return std::string(b); };
+    const assetjson::Value& floor = v.get("floor");
+    if (floor.kind == 'o')
+        for (const auto& [key, p] : {std::pair<const char*, const double*>{"physics_min", lo}, {"physics_max", hi}}) {
+            auto it = floor.object.find(key);
+            if (it != floor.object.end()) edits.push_back({it->second.begin, it->second.end, vec(p)});
+        }
     std::sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.begin > b.begin; });
     std::string out = entry;
     for (const auto& e : edits) out.replace(e.begin, e.end - e.begin, e.text);

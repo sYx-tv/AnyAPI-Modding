@@ -7,6 +7,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
+#include <initializer_list>
+#include <utility>
+#include <vector>
 #include <string>
 
 namespace anyapocalypse::looks {
@@ -47,6 +51,27 @@ struct Kit {
                 V3 nn = norm(n);
                 if (dot(cross(c1 - c0, c2 - c0), nn) > 0) quad(c0, c1, c2, c3, nn, k); else quad(c0, c3, c2, c1, nn, k);
             }
+    }
+    // A flat plate: the convex outline pts in the x-y plane (either winding), z from -hz to hz. Stocks, grips, frames.
+    void slab(std::initializer_list<std::pair<double, double>> outline, double hz, C k) {
+        std::vector<std::pair<double, double>> p(outline);
+        double area = 0;
+        for (size_t i = 0; i < p.size(); ++i) { auto a = p[i], c = p[(i + 1) % p.size()]; area += a.first * c.second - c.first * a.second; }
+        if (area < 0) std::reverse(p.begin(), p.end());   // now counter-clockwise seen from +z
+        const size_t n = p.size();
+        for (int s = -1; s <= 1; s += 2) {
+            V3 nn{0, 0, double(s)};
+            uint32_t c0 = v({p[0].first, p[0].second, s * hz}, nn, k);
+            for (size_t i = 1; i + 1 < n; ++i) {
+                uint32_t a = v({p[i].first, p[i].second, s * hz}, nn, k), c = v({p[i + 1].first, p[i + 1].second, s * hz}, nn, k);
+                if (s > 0) b.tri(c0, a, c); else b.tri(c0, c, a);
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            auto a = p[i], c = p[(i + 1) % n];
+            V3 nn = norm(V3{c.second - a.second, -(c.first - a.first), 0});
+            quad({a.first, a.second, -hz}, {c.first, c.second, -hz}, {c.first, c.second, hz}, {a.first, a.second, hz}, nn, k);
+        }
     }
     void box(V3 lo, V3 hi, C k) { b.box(lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, k.c); }
     // A closed tube from p0 to p1, radii r0 and r1.
@@ -201,7 +226,18 @@ inline void scrap(Kit& k, int v) {
 }
 inline void fabric(Kit& k, int v) {
     using namespace col;
-    if (v == 0) { for (int i = 0; i < 3; ++i) k.box({-0.14, 0.03 * i, -0.1}, {0.14, 0.03 * i + 0.028, 0.1}, i == 1 ? shade(cloth, 0.8) : cloth); }
+    if (v == 0) {   // A: three folded pieces (canvas, denim, flannel), soft folded edges, tied with twine
+        const C c[3] = {cloth, rgb(70, 92, 128), rgb(150, 58, 48)};
+        for (int i = 0; i < 3; ++i) {
+            double y0 = 0.026 * i, y1 = y0 + 0.024, dx = 0.008 * (i % 2 ? -1 : 1), dz = 0.006 * (i - 1);
+            k.box({-0.13 + dx, y0, -0.095 + dz}, {0.12 + dx, y1, 0.095 + dz}, c[i]);
+            k.tube({0.12 + dx, (y0 + y1) / 2, -0.095 + dz}, {0.12 + dx, (y0 + y1) / 2, 0.095 + dz}, 0.012, 0.012, shade(c[i], 0.92), 12);   // fold
+            k.tube({-0.13 + dx, y0 + 0.006, -0.095 + dz}, {-0.13 + dx, y0 + 0.006, 0.095 + dz}, 0.006, 0.006, shade(c[i], 0.85), 8);       // hem
+        }
+        k.obox({-0.02, 0.0405, 0}, {1, 0, 0}, {0, 1, 0}, {0.006, 0.042, 0.104}, rgb(196, 170, 110));   // twine around
+        k.obox({-0.005, 0.0405, 0}, {1, 0, 0}, {0, 1, 0}, {0.142, 0.042, 0.006}, rgb(196, 170, 110));
+        k.blob({-0.02, 0.085, 0}, {0.012, 0.007, 0.012}, rgb(196, 170, 110), 0.2, 50, 6);              // knot
+    }
     else { k.tube({-0.12, 0.06, 0}, {0.12, 0.06, 0}, 0.06, 0.06, cloth, 16); k.box({-0.02, 0, -0.065}, {0.02, 0.125, 0.065}, rust); }
 }
 inline void spool(Kit& k, int v, C wire) {
@@ -434,38 +470,98 @@ inline void tool(Kit& k, const std::string& id, int v) {
             k.obox({0.08, -0.04, 0}, {1, 0.05, 0}, {0, 0, 1}, {0.18, 0.003, 0.0012}, white);
         }
     } else if (id == "apoc_pipe_shotgun") {
-        C wd = v ? rgb(80, 58, 38) : wood;
-        k.obox({-0.29, -0.012, 0}, {1, -0.12, 0}, {0, 0, 1}, {0.14, 0.035, 0.02}, wd);   // stock
-        k.obox({-0.12, 0.0, 0}, X, Y, {0.06, 0.02, 0.022}, wd);
-        k.obox({-0.09, -0.05, 0}, {0.35, -1, 0}, {0, 0, 1}, {0.045, 0.013, 0.016}, wd);   // grip
-        arc(k, {-0.05, -0.025, 0}, 0.022, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.003, dark, 5);
-        k.tube({-0.05, -0.01, 0}, {-0.05, -0.03, 0}, 0.003, 0.003, dark, 6);
+        const C wd = v ? rgb(96, 64, 40) : wood, metal = v ? rgb(112, 108, 104) : steel;
         if (v == 0) {   // A: single pipe with a slam-fire cap
-            k.tube({-0.07, 0.03, 0}, {0.5, 0.03, 0}, 0.018, 0.018, steel, 14);
+            k.slab({{-0.10, 0.04}, {-0.10, -0.02}, {-0.18, -0.045}, {-0.46, -0.10}, {-0.47, -0.03}, {-0.46, 0.035}}, 0.02, wd);
+            k.tube({-0.07, 0.03, 0}, {0.5, 0.03, 0}, 0.018, 0.018, metal, 14);
             k.tube({-0.07, 0.03, 0}, {0.02, 0.03, 0}, 0.024, 0.024, dark, 14);
-        } else {        // B: double pipe, taped, hose-clamped
-            for (int s = -1; s <= 1; s += 2) k.tube({-0.07, 0.03, s * 0.017}, {0.5, 0.03, s * 0.017}, 0.016, 0.016, rust, 14);
-            for (double x : {0.08, 0.3}) k.tube({x, 0.03, 0}, {x + 0.03, 0.03, 0}, 0.036, 0.036, rgb(160, 160, 160), 12);
+        } else {        // B: side-by-side pipes on a cut-down wood stock, hose-clamped, taped wrist
+            // stock: wrist + butt, rubber pad, tape round the wrist
+            k.slab({{-0.09, 0.035}, {-0.09, -0.015}, {-0.2, -0.05}, {-0.46, -0.1}, {-0.475, -0.03}, {-0.465, 0.03}, {-0.3, 0.036}}, 0.019, wd);
+            k.slab({{-0.475, -0.1}, {-0.475, 0.032}, {-0.495, 0.032}, {-0.495, -0.1}}, 0.021, black);
+            for (int i = 0; i < 4; ++i) { double x = -0.2 + 0.022 * i; k.slab({{x, 0.04 - 0.004 * i}, {x, -0.054 + 0.003 * i}, {x - 0.014, -0.058 + 0.003 * i}, {x - 0.014, 0.039 - 0.004 * i}}, 0.021, rgb(40, 40, 44)); }
+            // steel action plate with bolts, hinge pin, top lever
+            k.slab({{-0.1, 0.055}, {-0.1, -0.022}, {-0.02, -0.022}, {-0.02, 0.055}}, 0.024, metal);
+            for (double x : {-0.08, -0.04}) for (double y : {0.0, 0.035}) k.tube({x, y, -0.027}, {x, y, 0.027}, 0.005, 0.005, dark, 8);
+            k.tube({-0.02, -0.012, -0.03}, {-0.02, -0.012, 0.03}, 0.008, 0.008, dark, 10);
+            k.slab({{-0.13, 0.062}, {-0.09, 0.062}, {-0.09, 0.054}, {-0.13, 0.057}}, 0.006, dark);
+            // barrels: pipe with couplers at breech and muzzle
+            for (int s = -1; s <= 1; s += 2) {
+                double z = s * 0.0175;
+                k.tube({-0.02, 0.03, z}, {0.52, 0.03, z}, 0.016, 0.016, rgb(126, 84, 58), 14);
+                k.tube({-0.02, 0.03, z}, {0.03, 0.03, z}, 0.02, 0.02, dark, 14);
+                k.tube({0.5, 0.03, z}, {0.535, 0.03, z}, 0.02, 0.02, dark, 14);
+                k.tube({0.535, 0.03, z}, {0.537, 0.03, z}, 0.011, 0.011, black, 10);
+            }
+            k.slab({{0.04, 0.012}, {0.3, 0.012}, {0.29, -0.012}, {0.06, -0.016}}, 0.03, wd);   // fore-end
+            for (double x : {0.12, 0.34, 0.46}) { k.tube({x, 0.03, 0}, {x + 0.014, 0.03, 0}, 0.038, 0.038, steel, 16, true); }
+            k.tube({0.52, 0.052, 0}, {0.53, 0.058, 0}, 0.004, 0.003, gold, 6);   // bead sight
+            // trigger, guard, sling ring
+            arc(k, {-0.055, -0.028, 0}, 0.024, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.003, dark, 6);
+            k.tube({-0.055, -0.016, 0}, {-0.06, -0.04, 0}, 0.003, 0.002, steel, 6);
+            arc(k, {-0.4, -0.098, 0}, 0.01, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.002, steel, 5);
         }
     } else if (id == "apoc_zip_pistol") {
-        k.tube({-0.02, 0.05, 0}, {0.16, 0.05, 0}, 0.011, 0.011, v ? steel : dark, 12);
-        k.obox({-0.04, 0.045, 0}, X, Y, {0.045, 0.02, 0.014}, v ? rgb(90, 90, 96) : rust);
-        k.obox({-0.065, -0.01, 0}, {0.25, -1, 0}, {0, 0, 1}, {0.045, 0.014, 0.015}, v ? black : wood);
-        arc(k, {-0.02, 0.012, 0}, 0.016, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.0025, dark, 5);
-        k.tube({-0.02, 0.025, 0}, {-0.022, 0.006, 0}, 0.003, 0.003, dark, 6);
-        if (v) k.tube({-0.08, 0.07, 0}, {-0.06, 0.07, 0}, 0.006, 0.006, dark, 6);       // hammer
-        else for (int i = 0; i < 3; ++i) k.obox({-0.07 + 0.025 * i, 0.045, 0}, X, Y, {0.006, 0.022, 0.016}, black);  // tape bands
+        if (v == 0) {   // A: plumbing-pipe zip gun, flat-bar frame, taped wood grip, rubber-band striker
+            const C bar = rgb(120, 116, 112);
+            k.tube({0.0, 0.05, 0}, {0.17, 0.05, 0}, 0.0105, 0.0105, rgb(150, 150, 154), 14);       // barrel
+            k.tube({0.165, 0.05, 0}, {0.185, 0.05, 0}, 0.014, 0.014, dark, 14);                  // muzzle coupler
+            k.tube({0.185, 0.05, 0}, {0.186, 0.05, 0}, 0.007, 0.007, black, 10);
+            k.tube({-0.05, 0.05, 0}, {0.01, 0.05, 0}, 0.017, 0.017, rgb(176, 140, 60), 14);       // brass breech coupler
+            k.tube({-0.062, 0.05, 0}, {-0.05, 0.05, 0}, 0.017, 0.013, rgb(150, 116, 50), 14);     // end cap
+            k.tube({0.08, 0.05, 0}, {0.092, 0.05, 0}, 0.0145, 0.0145, steel, 14);                // hose clamp
+            k.slab({{0.1, 0.038}, {0.1, 0.03}, {-0.05, 0.03}, {-0.09, -0.07}, {-0.08, -0.074}, {-0.042, 0.038}}, 0.004, bar); // frame strap
+            k.slab({{-0.035, 0.032}, {-0.1, -0.075}, {-0.07, -0.088}, {0.0, 0.024}}, 0.015, wood);   // grip
+            for (int i = 0; i < 3; ++i) { double t = 0.25 + 0.22 * i; V3 a{-0.035 + (-0.1 + 0.035) * t, 0.032 + (-0.075 - 0.032) * t, 0}; k.obox(a + V3{0.017, -0.006, 0}, {0.85, -0.52, 0}, {0, 0, 1}, {0.023, 0.004, 0.0162}, black); }
+            k.rod({-0.1, 0.05, 0}, {-0.062, 0.05, 0}, 0.003, steel, 6);                          // nail striker
+            k.rod({-0.1, 0.05, -0.006}, {-0.1, 0.05, 0.006}, 0.005, steel, 6);
+            k.rod({-0.1, 0.05, 0.004}, {0.02, 0.036, 0.018}, 0.0025, red, 5);                     // rubber band
+            k.rod({-0.1, 0.05, -0.004}, {0.02, 0.036, -0.018}, 0.0025, red, 5);
+            arc(k, {-0.012, 0.01, 0}, 0.018, MeshBuilder::kPi * 1.05, MeshBuilder::kPi * 2, 0.0025, dark, 6);   // wire guard
+            k.tube({-0.022, 0.028, 0}, {-0.026, 0.005, 0}, 0.003, 0.002, steel, 6);              // trigger
+        } else {
+            k.tube({-0.02, 0.05, 0}, {0.16, 0.05, 0}, 0.011, 0.011, steel, 12);
+            k.obox({-0.04, 0.045, 0}, X, Y, {0.045, 0.02, 0.014}, rgb(90, 90, 96));
+            k.obox({-0.065, -0.01, 0}, {0.25, -1, 0}, {0, 0, 1}, {0.045, 0.014, 0.015}, black);
+            arc(k, {-0.02, 0.012, 0}, 0.016, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.0025, dark, 5);
+            k.tube({-0.08, 0.07, 0}, {-0.06, 0.07, 0}, 0.006, 0.006, dark, 6);
+        }
     } else if (id == "apoc_scrap_rifle") {
-        C wd = v ? rgb(80, 58, 38) : wood;
-        k.obox({-0.38, 0.0, 0}, {1, -0.1, 0}, {0, 0, 1}, {0.15, 0.04, 0.02}, wd);      // stock
-        k.obox({-0.08, 0.02, 0}, X, Y, {0.16, 0.025, 0.022}, v ? olive : dark);            // receiver
-        k.obox({-0.04, -0.035, 0}, {0.3, -1, 0}, {0, 0, 1}, {0.045, 0.013, 0.016}, wd);
-        k.obox({0.04, -0.04, 0}, {0.15, -1, 0}, {0, 0, 1}, {0.05, 0.016, 0.01}, dark);    // magazine
-        k.tube({0.08, 0.025, 0}, {0.6, 0.025, 0}, 0.012, 0.011, steel, 12);
-        k.obox({0.25, 0.01, 0}, X, Y, {0.16, 0.018, 0.022}, wd);                          // handguard
-        k.tube({0.0, 0.035, 0.022}, {0.0, 0.035, 0.05}, 0.005, 0.005, dark, 6);           // bolt handle
-        if (v) { k.tube({-0.1, 0.075, 0}, {0.1, 0.075, 0}, 0.014, 0.014, black, 12); for (double x : {-0.1, 0.1}) k.tube({x, 0.075, 0}, {x + 0.02 * (x > 0 ? 1 : -1), 0.075, 0}, 0.014, 0.02, black, 12); k.tube({-0.05, 0.045, 0}, {-0.05, 0.06, 0}, 0.006, 0.006, dark, 6); k.tube({0.05, 0.045, 0}, {0.05, 0.06, 0}, 0.006, 0.006, dark, 6); }
-        else k.obox({0.58, 0.045, 0}, X, Y, {0.006, 0.01, 0.003}, dark);                  // front sight
+        if (v == 0) {
+            k.slab({{-0.24, 0.04}, {-0.24, -0.01}, {-0.52, -0.06}, {-0.53, 0.035}}, 0.02, wood);
+            k.obox({-0.08, 0.02, 0}, X, Y, {0.16, 0.025, 0.022}, dark);
+            k.obox({0.04, -0.04, 0}, {0.15, -1, 0}, {0, 0, 1}, {0.05, 0.016, 0.01}, dark);
+            k.tube({0.08, 0.025, 0}, {0.6, 0.025, 0}, 0.012, 0.011, steel, 12);
+            k.obox({0.25, 0.01, 0}, X, Y, {0.16, 0.018, 0.022}, wood);
+            k.obox({0.58, 0.045, 0}, X, Y, {0.006, 0.01, 0.003}, dark);
+        } else {        // B: pipe-receiver bolt rifle, olive paint, hose-clamped scope, muzzle brake
+            const C wd = rgb(96, 64, 40), od = olive;
+            k.slab({{-0.2, 0.04}, {-0.2, -0.005}, {-0.27, -0.03}, {-0.54, -0.075}, {-0.555, 0.0}, {-0.545, 0.045}, {-0.36, 0.04}}, 0.02, wd);   // stock
+            k.slab({{-0.555, -0.077}, {-0.555, 0.047}, {-0.575, 0.047}, {-0.575, -0.077}}, 0.022, black);   // butt pad
+            k.slab({{-0.44, 0.058}, {-0.3, 0.058}, {-0.3, 0.04}, {-0.44, 0.045}}, 0.017, rgb(60, 60, 60));    // taped cheek riser
+            k.tube({-0.2, 0.03, 0}, {0.08, 0.03, 0}, 0.023, 0.023, od, 16);                                   // pipe receiver
+            k.tube({-0.215, 0.03, 0}, {-0.2, 0.03, 0}, 0.023, 0.018, shade(od, 0.8), 16);
+            k.slab({{-0.08, 0.05}, {0.01, 0.05}, {0.01, 0.04}, {-0.08, 0.04}}, 0.0235, black);                  // ejection port
+            k.rod({-0.1, 0.035, 0.02}, {-0.1, 0.02, 0.055}, 0.004, steel, 6);                                  // bolt handle
+            k.blob({-0.1, 0.02, 0.058}, {0.008, 0.008, 0.008}, black, 0, 1, 8);
+            k.slab({{-0.13, 0.01}, {-0.08, 0.01}, {-0.11, -0.075}, {-0.155, -0.07}}, 0.017, wd);                 // pistol grip
+            arc(k, {-0.055, -0.01, 0}, 0.024, MeshBuilder::kPi, 2 * MeshBuilder::kPi, 0.003, dark, 6);
+            k.tube({-0.055, 0.005, 0}, {-0.06, -0.02, 0}, 0.003, 0.002, steel, 6);
+            k.slab({{-0.01, 0.01}, {0.04, 0.01}, {0.06, -0.09}, {0.02, -0.095}}, 0.011, dark);                  // curved magazine
+            k.slab({{0.02, -0.095}, {0.06, -0.09}, {0.08, -0.13}, {0.045, -0.138}}, 0.011, dark);
+            k.tube({0.08, 0.03, 0}, {0.64, 0.03, 0}, 0.012, 0.0105, rgb(90, 92, 96), 14);                      // barrel
+            k.slab({{0.09, 0.03}, {0.38, 0.03}, {0.37, -0.012}, {0.11, -0.016}}, 0.022, wd);                    // fore-end
+            for (int i = 0; i < 3; ++i) k.tube({0.17 + 0.07 * i, 0.012, -0.0225}, {0.17 + 0.07 * i, 0.012, 0.0225}, 0.004, 0.004, black, 8);
+            k.tube({0.6, 0.03, 0}, {0.665, 0.03, 0}, 0.017, 0.017, dark, 14);                                   // muzzle brake
+            for (int i = 0; i < 3; ++i) k.tube({0.61 + 0.018 * i, 0.03, -0.0175}, {0.61 + 0.018 * i, 0.03, 0.0175}, 0.0045, 0.0045, black, 8);
+            k.tube({-0.12, 0.08, 0}, {0.08, 0.08, 0}, 0.012, 0.012, black, 14);                                 // scope
+            k.tube({0.08, 0.08, 0}, {0.12, 0.08, 0}, 0.012, 0.02, black, 14);
+            k.tube({-0.16, 0.08, 0}, {-0.12, 0.08, 0}, 0.017, 0.012, black, 14);
+            k.tube({0.12, 0.08, 0}, {0.121, 0.08, 0}, 0.017, 0.017, glass, 14);
+            k.tube({-0.161, 0.08, 0}, {-0.16, 0.08, 0}, 0.015, 0.015, glass, 14);
+            for (double x : {-0.08, 0.04}) { k.tube({x, 0.08, 0}, {x + 0.012, 0.08, 0}, 0.015, 0.015, steel, 14); k.slab({{x, 0.068}, {x + 0.012, 0.068}, {x + 0.012, 0.05}, {x, 0.05}}, 0.008, steel); }
+            k.tube({-0.02, 0.092, 0}, {-0.02, 0.1, 0}, 0.005, 0.005, black, 8);                                 // turret
+        }
     }
 }
 
@@ -564,5 +660,20 @@ inline bool build(MeshBuilder& mb, const std::string& id, int v) {
     else if (id == "apoc_clean_water") meal(k, v, 3);
     else { size_t before = mb.verts.size(); tool(k, id, v); return mb.verts.size() != before; }
     return !mb.verts.empty();
+}
+// Nate's picks (2026-12-09), 0 = A, 1 = B. Only these ship; the other design stays for the preview sheets.
+inline int picked(const std::string& id) {
+    static const char* const b_ids[] = {"apoc_sand", "apoc_copper", "apoc_aluminium", "apoc_gunpowder", "apoc_biofuel", "apoc_military_alloy",
+                                        "apoc_tomato", "apoc_cooked_meat", "apoc_stew", "apoc_sledgehammer", "apoc_angle_grinder",
+                                        "apoc_cutting_torch", "apoc_spear", "apoc_pipe_shotgun", "apoc_scrap_rifle"};
+    for (const char* b : b_ids) if (id == b) return 1;
+    return 0;
+}
+// The shipped look: the picked design, plus its bounds (for the item's floor physics box).
+inline bool build_picked(MeshBuilder& mb, const std::string& id, double lo[3], double hi[3]) {
+    if (!build(mb, id, picked(id))) return false;
+    for (int j = 0; j < 3; ++j) { lo[j] = 1e9; hi[j] = -1e9; }
+    for (const auto& q : mb.verts) for (int j = 0; j < 3; ++j) { lo[j] = std::min(lo[j], double(q.pos[j])); hi[j] = std::max(hi[j], double(q.pos[j])); }
+    return true;
 }
 }  // namespace anyapocalypse::looks

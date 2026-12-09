@@ -26,6 +26,7 @@
 #include "anyapocalypse_bindings.h"
 #include "anyapocalypse_logic.h"
 #include "anylaser_mesh.h"
+#include "anyapocalypse_item_mesh.h"
 #include "steam_messages.h"
 #include "route_cell.h"
 #include "vehicle_reads.h"
@@ -224,19 +225,44 @@ bool write_items(const std::filesystem::path& game) {
     std::string ammo = stock_entry_of_class(root, text, "ammo_box");
     if (ammo.empty()) { log(2, "APOC_ITEMS ok=0 reason=no_ammo_box"); return false; }
     std::vector<std::string> entries;
-    int materials = 0, tools = 0, guns = 0;
-    for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); if (!e.empty()) { entries.push_back(e); ++materials; } }
+    int materials = 0, tools = 0, guns = 0, looks = 0;
+    // Own looks (Nate's picks): the model, on the stock compass mesh's header like the parts and AnyCareer's Cash.
+    std::string compass = read_text(game / L"rom" / L"meshes" / L"components" / L"compass_sensor_a.mesh");
+    std::vector<uint8_t> stock_mesh(compass.begin(), compass.end());
+    std::string hidden;
+    {
+        anylaser::MeshBuilder tiny;
+        const uint8_t c[3] = {0, 0, 0};
+        tiny.box(-0.0005, -0.0005, -0.0005, 0.0005, 0.0005, 0.0005, c);
+        std::vector<uint8_t> bytes = anylaser::encode_mesh(stock_mesh, tiny, "apoc_hidden");
+        if (!bytes.empty() && write_text(game / L"rom" / L"meshes" / L"components" / L"apoc_hidden.mesh", std::string(bytes.begin(), bytes.end())))
+            hidden = "meshes/components/apoc_hidden.mesh";
+    }
+    auto dress = [&](const std::string& id, std::string& e) {
+        if (e.empty() || hidden.empty()) return;
+        anylaser::MeshBuilder mb;
+        double lo[3], hi[3];
+        if (!anyapocalypse::looks::build_picked(mb, id, lo, hi)) return;
+        std::string name = id + "_look";
+        std::vector<uint8_t> bytes = anylaser::encode_mesh(stock_mesh, mb, name.c_str());
+        if (bytes.empty() || !write_text(game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh"), std::string(bytes.begin(), bytes.end()))) return;
+        std::string dressed = L::with_look(e, "meshes/components/" + name + ".mesh", hidden, lo, hi);
+        if (!dressed.empty()) { e = dressed; ++looks; }
+    };
+    for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); dress(m.id, e); if (!e.empty()) { entries.push_back(e); ++materials; } }
     for (const auto& t : L::kTools) {
         // The table's class first, then any stock melee class (0.1.1: "melee" doesn't exist, so the Pry Bar and Pipe
         // Club were never made).
         std::string tmpl = stock_entry_of_class(root, text, t.template_class);
         for (const char* other : {"melee_machete", "melee_knife", "melee_axe"}) if (tmpl.empty()) tmpl = stock_entry_of_class(root, text, other);
         std::string e = tmpl.empty() ? std::string() : L::tool_entry(tmpl, t);
+        dress(t.id, e);
         if (!e.empty()) { entries.push_back(e); ++tools; } else log(1, "APOC_ITEMS tool=%s skipped (no stock %s)", t.id, t.template_class);
     }
     for (const auto& g : L::kGuns) {
         std::string tmpl = stock_entry_of_class(root, text, g.template_class);
         std::string e = tmpl.empty() ? std::string() : L::gun_entry(tmpl, g);
+        dress(g.id, e);
         if (!e.empty()) { entries.push_back(e); ++guns; } else log(1, "APOC_ITEMS gun=%s skipped (no stock %s)", g.id, g.template_class);
     }
     std::string out = "{\n  \"definitions\": [\n";
@@ -245,7 +271,7 @@ bool write_items(const std::filesystem::path& game) {
     std::filesystem::path file = g_data_dir / L"apoc_items.json";
     if (!write_text(file, out)) { log(2, "APOC_ITEMS ok=0 reason=could_not_write"); return false; }
     g_items_json = utf8(file);
-    log(0, "APOC_ITEMS ok=1 materials=%d tools=%d guns=%d", materials, tools, guns);
+    log(0, "APOC_ITEMS ok=1 materials=%d tools=%d guns=%d own_looks=%d hidden=%d", materials, tools, guns, looks, hidden.empty() ? 0 : 1);
     return true;
 }
 

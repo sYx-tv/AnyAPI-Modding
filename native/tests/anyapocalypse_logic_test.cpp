@@ -1,6 +1,7 @@
 // AnyApocalypse logic checks: tables are consistent, every recipe can be made from things that exist, the
 // processing chains close (every material has a way in), and the models behave (wear, quality, gathering, save).
 #include "../anyapocalypse_logic.h"
+#include "../anyapocalypse_item_mesh.h"
 #include <cassert>
 #include <cstdio>
 #include <set>
@@ -248,5 +249,19 @@ int main() {
     CHECK(bench_fuel_seconds("apoc_log") > 0 && bench_fuel_seconds("apoc_steel") == 0);
 
     std::printf("anyapocalypse_logic: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
+    {   // item looks: mesh, hidden dynamic meshes, floor box; every item has a picked design
+        const double lo[3] = {-0.1, 0, -0.05}, hi[3] = {0.1, 0.2, 0.05};
+        std::string e = R"({"id": "x", "mesh_file": "meshes/a.mesh", "meshes_dynamic": [{"id": "slide", "mesh_file": "meshes/s.mesh"}], "floor": {"physics_min": [0, 0, 0], "physics_max": [1, 1, 1]}})";
+        std::string o = with_look(e, "meshes/components/x_look.mesh", "meshes/components/apoc_hidden.mesh", lo, hi);
+        CHECK(o.find("x_look.mesh") != std::string::npos && o.find("meshes/s.mesh") == std::string::npos && o.find("\"slide\"") != std::string::npos);
+        CHECK(o.find("[0.1000, 0.2000, 0.0500]") != std::string::npos && o.find("meshes/a.mesh") == std::string::npos);
+        int looked = 0, total = 0;
+        auto has = [&](const char* id) { anylaser::MeshBuilder mb; double a[3], b[3]; ++total; if (anyapocalypse::looks::build_picked(mb, id, a, b) && b[0] > a[0] && b[0] - a[0] < 1.6) ++looked; };
+        for (const auto& m : kMaterials) has(m.id);
+        for (const auto& t : kTools) has(t.id);
+        for (const auto& g : kGuns) has(g.id);
+        CHECK(looked == total);
+        std::printf("looks %d/%d\n", looked, total);
+    }
     return failures ? 1 : 0;
 }

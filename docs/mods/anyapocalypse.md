@@ -31,6 +31,15 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
 - **Body**: cold, heat and infection build faster in overhaul mode.
 - **Save**: `mods/AnyApocalypse/worlds/<seed>.txt` (host).
 
+## Item looks (0.1.3)
+
+Every material, tool and gun has its own model, built at start-up from `native/anyapocalypse_item_mesh.h` (two
+designs each; Nate picked one per item on 2026-12-09, see `picked()`). Models are written next to the stock meshes as
+`meshes/components/<id>_look.mesh`; the item's floor physics box follows the model. Cloned weapons keep their
+dynamic mesh entries, pointed at a tiny hidden mesh. Preview sheets: build and run
+`native/tools/anyapocalypse_item_preview.cpp`, then the preview renderer. There is no Petrol item: the game's own gas
+cans cover petrol.
+
 ## Not in 0.1.0 yet
 
 Wear effects (a worn engine only warns), eating raw food making you sick, trees falling over, real looks, boss

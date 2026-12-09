@@ -9,7 +9,7 @@ int main(int argc, char** argv) {
     const char* ids[] = {
         "apoc_log", "apoc_stone", "apoc_iron_ore", "apoc_copper_ore", "apoc_coal", "apoc_sand", "apoc_crude_oil", "apoc_scrap_metal",
         "apoc_latex", "apoc_cloth", "apoc_planks", "apoc_charcoal", "apoc_steel", "apoc_copper", "apoc_aluminium", "apoc_glass",
-        "apoc_rubber", "apoc_plastic", "apoc_wiring", "apoc_electronics", "apoc_gunpowder", "apoc_lubricant", "apoc_petrol", "apoc_diesel",
+        "apoc_rubber", "apoc_plastic", "apoc_wiring", "apoc_electronics", "apoc_gunpowder", "apoc_lubricant", "apoc_diesel",
         "apoc_biofuel", "apoc_concrete", "apoc_military_alloy", "apoc_circuit_core", "apoc_power_cell", "apoc_blueprint",
         "apoc_potato", "apoc_corn", "apoc_tomato", "apoc_wheat", "apoc_cooked_meat", "apoc_stew", "apoc_bread", "apoc_clean_water",
         "apoc_pickaxe", "apoc_sledgehammer", "apoc_chainsaw", "apoc_wrench_set", "apoc_angle_grinder", "apoc_cutting_torch",
