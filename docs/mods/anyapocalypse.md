@@ -40,6 +40,12 @@ dynamic mesh entries, pointed at a tiny hidden mesh. Preview sheets: build and r
 `native/tools/anyapocalypse_item_preview.cpp`, then the preview renderer. There is no Petrol item: the game's own gas
 cans cover petrol.
 
+Each tool and weapon is held and swung its own way (`kSwings` in `native/anyapocalypse_logic.h`): the spear is
+thrust, the sledgehammer and pickaxe come over the head, the chainsaw is held out level and buzzes, the grinder and
+torch are held at the chest, and the wrench, pry bar, pipe club and cleaver each have their own one-handed arc. The
+spear, chainsaw, grinder and torch get the stock axe's left hand. The client's `get_item_pose` hook does it, only for
+our items; the log shows `APOC_POSE` once per item (`left stock` if it ever gives up and falls back to the stock pose).
+
 ## Not in 0.1.0 yet
 
 Wear effects (a worn engine only warns), eating raw food making you sick, trees falling over, real looks, boss
