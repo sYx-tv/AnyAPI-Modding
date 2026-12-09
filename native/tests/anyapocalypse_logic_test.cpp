@@ -410,7 +410,7 @@ int main() {
         for (const auto& f : kFurniture) {
             CHECK(fid.insert(f.id).second);
             const PartDef* p = part_def(f.as_part);
-            CHECK(p && (p->kind == PartKind::Bench || p->kind == PartKind::Fridge || p->kind == PartKind::Rack));
+            CHECK(p && (p->kind == PartKind::Bench || p->kind == PartKind::Fridge || p->kind == PartKind::Rack || p->kind == PartKind::RainCatcher));   // RainCatcher: town water
             CHECK(f.radius > 0.3 && f.radius < 3);
             if (p && f.power == Power::Electric) CHECK(part_watts(*p) > 0);
             CHECK(f.power != Power::Fuel);

@@ -44,6 +44,9 @@
 #include "anyapocalypse_steam.h"
 #include "anyapocalypse_steam_mesh.h"
 #include "anyapocalypse_steam_bindings.h"
+#include "anyapocalypse_water.h"
+#include "anyapocalypse_water_mesh.h"
+#include "anyapocalypse_water_bindings.h"
 #include "steam_messages.h"
 #include "route_cell.h"
 #include "vehicle_reads.h"
@@ -394,9 +397,12 @@ std::string write_part_mesh(const std::filesystem::path& game, const L::PartDef&
 }
 
 // A steam part's look (anyapocalypse_steam_mesh.h), on the same stock header.
+// A steam or water part's look (anyapocalypse_steam_mesh.h, anyapocalypse_water_mesh.h), on the same stock header.
 std::string write_steam_mesh(const std::filesystem::path& game, const L::PartDef& p, const std::vector<uint8_t>& stock) {
     anylaser::MeshBuilder b;
-    if (!anyapocalypse::looks::build_steam_picked(b, p.id, p.cells, L::cell_metres())) return write_part_mesh(game, p, stock);
+    bool built = anyapocalypse::water::is_water(p.kind) ? anyapocalypse::looks::build_water_picked(b, p.id, p.cells, L::cell_metres())
+                                                        : anyapocalypse::looks::build_steam_picked(b, p.id, p.cells, L::cell_metres());
+    if (!built) return write_part_mesh(game, p, stock);
     std::string name = std::string(p.id) + "_look";
     std::vector<uint8_t> mesh = anylaser::encode_mesh(stock, b, name.c_str());
     std::filesystem::path file = game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh");
@@ -411,9 +417,10 @@ bool write_parts(const std::filesystem::path& game) {
     int looks = 0;
     for (int i = 0; i < L::kPartCount; ++i) {
         const L::PartDef& p = L::kParts[i];
-        std::string mesh = steam::is_steam(p.kind) ? write_steam_mesh(game, p, stock) : write_part_mesh(game, p, stock);
+        bool wet = anyapocalypse::water::is_water(p.kind), own_class = wet || steam::is_steam(p.kind);
+        std::string mesh = own_class ? write_steam_mesh(game, p, stock) : write_part_mesh(game, p, stock);
         if (mesh.find("compass_sensor_a") == std::string::npos) ++looks;
-        out += (steam::is_steam(p.kind) ? steam::steam_entry(p, mesh) : L::part_entry(p, mesh)) + (i + 1 < L::kPartCount ? ",\n" : "\n");
+        out += (wet ? anyapocalypse::water::water_entry(p, mesh) : steam::is_steam(p.kind) ? steam::steam_entry(p, mesh) : L::part_entry(p, mesh)) + (i + 1 < L::kPartCount ? ",\n" : "\n");
     }
     out += "  ]\n}\n";
     std::filesystem::path file = g_data_dir / L"apoc_parts.json";
@@ -746,7 +753,20 @@ bool set_count(uint8_t* item, ptrdiff_t property_offset, int32_t value) {
     return rd<int32_t>(item, property_offset + off::property_value) == value;
 }
 
-struct Carried { uint8_t* item; int32_t id; const uint8_t* def; std::string def_id, cls; int count; bool part; };
+struct Carried { uint8_t* item; int32_t id; const uint8_t* def; std::string def_id, cls; int count; bool part; double litres = -1; };   // litres: water in a liquid container (APOC_WATER)
+// The steam glue's liquid_content.modify_content, set by the water glue: a liquid container's water is drawn by the
+// litre when a recipe or a planter takes "water" from it (it was used up whole before).
+using item_liquid_modify_t = void (*)(void* content, const int32_t* type, const double* amount);
+item_liquid_modify_t g_item_liquid_modify = nullptr;
+constexpr ptrdiff_t kItemLiquidContent = 296;   // server_scene.item_world.liquid_container.m_liquid_content (0.2.0 types.json)
+double item_water_litres(const uint8_t* item) {
+    const uint8_t* lc = item + kItemLiquidContent;
+    if (!anymaker::readable(lc, 56)) return 0;
+    const double* a = rd<const double*>(lc, 0);
+    int32_t n = rd<int32_t>(lc, 8);
+    if (!a || n < 1 || n > 8 || !anymaker::readable(a, sizeof(double))) return 0;
+    return std::isfinite(a[0]) ? std::max(0.0, a[0]) : 0;
+}
 std::vector<Carried> carried(uint8_t* inventory) {
     std::vector<Carried> out;
     if (!inventory) return out;
@@ -772,6 +792,7 @@ std::vector<Carried> carried(uint8_t* inventory) {
                 c.def_id = it->second;
                 c.cls = read_string(c.def + off::item_class);
                 if (c.cls == "ammo_box") c.count = std::max(0, rd<int32_t>(item, off::ammo_count + off::property_value));
+                if (anyapocalypse::water::is_liquid_container(c.cls) && g_item_liquid_modify) c.litres = item_water_litres(item);
             }
             out.push_back(std::move(c));
         }
@@ -780,16 +801,22 @@ std::vector<Carried> carried(uint8_t* inventory) {
 }
 std::vector<L::Have> haves_of(const std::vector<Carried>& c) {
     std::vector<L::Have> h;
-    for (const auto& x : c) h.push_back({x.def_id, x.cls, x.count, x.id});
+    for (const auto& x : c) h.push_back({x.def_id, x.cls, x.litres >= 0 ? int(std::floor(x.litres + 1e-6)) : x.count, x.id});   // a water container counts its litres
     return h;
 }
 // Takes the planned amounts out of the carried stacks. False if any step failed (logged).
+constexpr int32_t kWaterType = 0;   // e_vehicle_liquid_type water
 bool take_items(uint8_t* inventory, const std::vector<Carried>& have, const std::vector<L::Take>& take) {
     bool ok = true;
     for (const auto& t : take) {
         const Carried* c = nullptr;
         for (const auto& x : have) if (x.id == t.item_id) c = &x;
         if (!c) { ok = false; continue; }
+        if (c->litres >= 0) {   // a liquid container: draw the litres, keep the container
+            double l = -std::min(double(t.count), c->litres);
+            APOC_TRY { if (l < 0) g_item_liquid_modify(c->item + kItemLiquidContent, &kWaterType, &l); } APOC_EXCEPT { ok = false; }
+            continue;
+        }
         if (t.count >= c->count) {
             Ref gone{};
             int32_t id = c->id;
@@ -1185,6 +1212,7 @@ std::string shown(const Placed& p) {
     if (!p.furn) return p.def->name;
     auto it = T.names.find(p.furn->id);
     std::string own = it == T.names.end() || it->second.empty() ? std::string(p.furn->id) : it->second;
+    if (p.def->kind == L::PartKind::RainCatcher) return own + " (water)";
     return own + " (" + (p.def->kind == L::PartKind::Bench ? L::kBenchNames[int(p.def->bench)] : p.def->name) + ")";
 }
 // The benches this player stands at (the Hand is always there). Powered ones only, unless `any`.
@@ -1264,6 +1292,8 @@ void burn_fuel(uint8_t* scene, double dt) {
 
 // ------------------------------------------------------------------ modular steam (firebox, boiler, engine)
 #include "anyapocalypse_steam.inc"
+// ------------------------------------------------------------------ water (rain catcher, well, town water points)
+#include "anyapocalypse_water.inc"
 
 // ------------------------------------------------------------------ the Workshop screen (built for one player)
 std::string inputs_text(const L::Recipe& r, const std::vector<L::Have>& have) {
@@ -1442,6 +1472,7 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
     std::vector<Carried> carry = carried(peer_inventory(peer));
     std::vector<L::Have> have = haves_of(carry);
     if (steam::is_steam(p.def->kind)) return steamglue::panel(p, have);
+    if (anyapocalypse::water::is_water(p.def->kind)) return waterglue::panel(p, carry);
     double left = fuel_left(p);
     L::Tab main{p.furn ? std::string(L::kBenchNames[int(p.def->bench)]) : std::string(p.def->name), {}};
     if (p.def->kind != L::PartKind::Bench) main.name = p.def->name;
@@ -1488,7 +1519,7 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
         bool room = int(st.in.size()) < L::kBenchSlots;
         auto knows = [&](const L::Recipe& r) { return T.world.knowledge.knows(r); };
         for (const auto& c : carry) {
-            if (c.part || c.count <= 0 || !L::bench_accepts(T.recipes, b, c.def_id, knows)) continue;
+            if (c.part || c.count <= 0 || c.litres >= 0 || !L::bench_accepts(T.recipes, b, c.def_id, knows)) continue;
             bool fits = room;
             for (const auto& x : st.in) if (x.id == c.def_id) fits = true;
             main.rows.push_back({"Put in " + name_of(c.def_id), "You carry " + std::to_string(c.count) + (fits ? "" : ". The input slots are full."), "Put in", L::Act::PutIn, c.id, 0, fits, c.def_id});
@@ -1642,7 +1673,7 @@ void scrap(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) 
     std::vector<Carried> carry = carried(inventory);
     const Carried* c = nullptr;
     for (const auto& x : carry) if (x.id == q.a) c = &x;
-    if (!c || c->cls == "ammo_box" || L::material(c->def_id)) return;
+    if (!c || c->cls == "ammo_box" || L::material(c->def_id) || c->litres >= 0) return;   // water containers are kept (take_items drains them)
     auto it = T.recipe_of.find(c->def_id);
     if (it == T.recipe_of.end()) return;
     const L::Recipe& r = T.recipes[size_t(it->second)];
@@ -1688,6 +1719,7 @@ void put_in(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q)
     for (const auto& x : carry) if (x.id == q.a) c = &x;
     auto knows = [&](const L::Recipe& r) { return T.world.knowledge.knows(r); };
     if (!c || c->part || c->count <= 0 || !L::bench_accepts(T.recipes, p->def->bench, c->def_id, knows)) return;
+    if (c->litres >= 0) { toast(peer_id, "Keep the " + name_of(c->def_id) + ": crafting here draws its water by the litre."); return; }   // APOC_WATER
     L::BenchStore& st = store_of(*p);
     std::vector<L::Stack> trial = st.in;
     int n = L::slots_add(trial, c->def_id, c->count);
@@ -1715,7 +1747,7 @@ void take_out(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& 
 
 const Carried* carried_water(const std::vector<Carried>& carry) {
     for (const auto& c : carry) if (c.def_id == "apoc_clean_water" && c.count > 0) return &c;
-    for (const auto& c : carry) if (L::input_matches("water", c.def_id, c.cls) && c.count > 0) return &c;
+    for (const auto& c : carry) if (L::input_matches("water", c.def_id, c.cls) && c.count > 0 && (c.litres < 0 || c.litres >= 1)) return &c;
     return nullptr;
 }
 
@@ -1829,6 +1861,7 @@ void run_request(uint8_t* scene, int32_t peer_id, const L::Request& q) {
         case L::Act::PutIn: put_in(scene, peer, peer_id, q); break;
         case L::Act::TakeOut: take_out(scene, peer, peer_id, q); break;
         case L::Act::Steam: if (const Placed* p = panel_part(peer, q); p && steam::is_steam(p->def->kind)) steamglue::setting(peer, peer_id, *p, q); break;
+        case L::Act::WaterSource: if (const Placed* p = panel_part(peer, q); p && anyapocalypse::water::is_water(p->def->kind)) waterglue::act(scene, peer, peer_id, *p, q); break;
         default: break;
     }
 }
@@ -2263,11 +2296,13 @@ void host_tick(uint8_t* scene) {
         double dt = std::min(5.0, now - T.last_second);
         T.last_second = now;
         AnyWorldTimeSnapshotV1 time;
-        if (world_time && world_time->copy(&time)) T.clock.step(time.cycle_factor);
+        bool timed = world_time && world_time->copy(&time);
+        if (timed) T.clock.step(time.cycle_factor);
         double day_now = T.clock.now();
-        if (T.last_day_now >= 0 && day_now > T.last_day_now) {
-            double days = day_now - T.last_day_now;
-            for (auto& [key, plot] : T.world.plots) L::plot_tick(plot, days, false);
+        double days = T.last_day_now >= 0 && day_now > T.last_day_now ? day_now - T.last_day_now : 0;
+        waterglue::second(scene, dt, days, timed ? time.cycle_factor : -1);   // APOC_WATER: rain at catchers and planters
+        if (days > 0) {
+            for (auto& [key, plot] : T.world.plots) L::plot_tick(plot, days, waterglue::raining_at_key(key));
             T.dirty = true;
         }
         T.last_day_now = day_now;
@@ -2284,6 +2319,7 @@ void host_tick(uint8_t* scene) {
         g_felled_known = true;
     }
     steamglue::tick(scene);   // every tick: the steam parts' contents and crankshafts
+    waterglue::tick(scene);   // every tick: rain into the catchers, the wells' pumps and shafts
     doom_props(scene);
     static double built = 0;
     if (now - built >= (g_host_open ? 0.25 : 0.3)) {
@@ -2949,6 +2985,7 @@ void install() {
         }
         melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
         steamglue::install();   // modular steam: contents and shaft functions, the impeller tick (host)
+        waterglue::install();   // water: the weather read, on the steam glue's content and shaft functions (host)
         {   // Stripped props break and go (needs gathering's raycast); damage first is optional.
             auto d = (destroy_prop_t)f(bind::destroy_prop);
             auto g = (prop_damage_t)f(bind::prop_damage);

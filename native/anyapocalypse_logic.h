@@ -224,7 +224,7 @@ inline constexpr Power kBenchPower[kBenchCount] = {Power::None, Power::None, Pow
 inline constexpr double kPowerRange = 25.0;   // metres from a running generator (Nate picked tiered fuel + radius)
 inline constexpr double kBenchRange = 4.0;    // metres: how close you stand to use a bench
 
-enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack, Firebox, Boiler, SteamEngine };   // the last three: steam (anyapocalypse_steam.h)
+enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack, Firebox, Boiler, SteamEngine, RainCatcher, Well };   // Firebox..SteamEngine: steam (anyapocalypse_steam.h); RainCatcher, Well: water (anyapocalypse_water.h)
 enum class Fuel { None, Wood, Coal, Diesel };
 struct PartDef {
     const char* id; const char* name; const char* text; PartKind kind; Bench bench; Fuel fuel;
@@ -262,6 +262,9 @@ inline constexpr PartDef kParts[] = {
     {"apoc_steam_firebox", "Firebox", "Burns wood, charcoal or coal you load (look at it and press E). Pipe air into its intake and lead its flue to a vent. Heats a boiler it touches.", PartKind::Firebox, Bench::Hand, Fuel::None, {9, 10, 9}, {60, 58, 56}, 1, 0.006, 0},
     {"apoc_steam_boiler", "Boiler", "Turns water piped in through a liquid port into steam, with heat from a firebox it touches. Steam leaves by a gas port. Keep it fed: a dry boiler burns out.", PartKind::Boiler, Bench::Hand, Fuel::None, {24, 14, 12}, {90, 96, 100}, 2, 0.004, 0},
     {"apoc_steam_engine", "Steam Engine", "Steam in on top of the steam chest, exhaust out of the side to a vent; drives its crankshaft torque face (belt it to an alternator, gearbox or wheels).", PartKind::SteamEngine, Bench::Hand, Fuel::None, {24, 12, 12}, {50, 70, 60}, 2, 0.004, 0},
+    // Water (anyapocalypse_water.h): stock-class parts whose liquid content the game's pipes carry.
+    {"apoc_rain_catcher", "Rain Catcher", "A 200 L rain barrel with a funnel lid: fills while it rains where it stands. Bolt a Liquid Port on low down and pipe it to a tank or a boiler, or fill a Water Container at it (look at it and press E).", PartKind::RainCatcher, Bench::Hand, Fuel::None, {9, 13, 9}, {40, 90, 170}, 0, 0.01, 0},
+    {"apoc_well", "Well", "A stone well with a hand pump. Land only. Look at it and press E to pump, or drive its shaft (torque face on the side) from an engine or belt for steady water. Bolt a Liquid Port on the spout and pipe it away.", PartKind::Well, Bench::Hand, Fuel::None, {12, 16, 12}, {120, 116, 108}, 0, 0.0, 0},
 };
 inline constexpr int kPartCount = int(sizeof(kParts) / sizeof(kParts[0]));
 inline const PartDef* part_def(const std::string& id) {
@@ -352,6 +355,7 @@ inline std::pair<std::string, std::string> power_text(PowerState s, const Networ
 // Workshop (K) within 4 m. `power` replaces the part's own need: machines need a cable from a generator (through an
 // electric port within kPlugRange, as stock furniture takes no port), hand tools and town cookers need nothing.
 // `use_key` false: an inventory-class piece (cookers, fridges) keeps E for its own storage and works from the Workshop.
+// Town water (anyapocalypse_water.h town_supply): a water tank and a cooler work as refill points (as a Rain Catcher).
 struct FurnitureDef { const char* id; const char* as_part; Power power; bool use_key; double radius; };
 inline constexpr FurnitureDef kFurniture[] = {
     {"metal_lathe_a", "apoc_bench_machine_shop", Power::Electric, true, 1.2},
@@ -389,6 +393,8 @@ inline constexpr FurnitureDef kFurniture[] = {
     {"shelving_b", "apoc_material_rack", Power::None, true, 1.2},
     {"shelving_c", "apoc_material_rack", Power::None, true, 1.2},
     {"shelving_d", "apoc_material_rack", Power::None, true, 1.2},
+    {"water_tank_a", "apoc_rain_catcher", Power::None, true, 1.5},
+    {"watercooler_a", "apoc_rain_catcher", Power::None, true, 0.8},
 };
 inline constexpr int kFurnitureCount = int(sizeof(kFurniture) / sizeof(kFurniture[0]));
 inline const FurnitureDef* furniture(const std::string& id) {
@@ -519,6 +525,10 @@ inline constexpr RecipeRow kRecipes[] = {
     {"apoc_steam_firebox", 1, Bench::Forge, 40, false, 1, "apoc_steel:8,apoc_scrap_metal:8,apoc_stone:6"},
     {"apoc_steam_boiler", 1, Bench::Forge, 60, false, 2, "apoc_steel:22,apoc_copper:6,apoc_glass:1"},
     {"apoc_steam_engine", 1, Bench::MachineShop, 90, false, 2, "apoc_steel:18,apoc_copper:6,apoc_lubricant:2,apoc_rubber:2"},
+    // water (anyapocalypse_water.h): a plastic barrel at the Workbench or a galvanised one at the Forge; the well's pump is cast
+    {"apoc_rain_catcher", 1, Bench::Workbench, 20, false, 0, "apoc_plastic:6,apoc_scrap_metal:2"},
+    {"apoc_rain_catcher", 1, Bench::Forge, 25, false, 0, "apoc_steel:5,apoc_scrap_metal:4"},
+    {"apoc_well", 1, Bench::Forge, 45, false, 0, "apoc_stone:24,apoc_steel:4,apoc_scrap_metal:4,apoc_planks:2"},
 };
 inline constexpr int kRecipeRowCount = int(sizeof(kRecipes) / sizeof(kRecipes[0]));
 
@@ -1193,6 +1203,11 @@ struct SteamState {
     double metal_c = 20;       // boiler: crown sheet temperature (dry firing)
     int burnt = 0;             // boiler: burnt out by dry firing, needs a repair
 };
+// One water part's own state (anyapocalypse_water.h): the water itself is the game's content.
+struct WaterState {
+    int steady = 0;            // well: "Pump steadily" on
+    double supply = -1;        // town water point: litres left (-1 = untouched, full)
+};
 struct WorldState {
     int version = 1;
     bool overhaul = true;            // false = vanilla loot (Nate: a toggle so servers can pick)
@@ -1205,6 +1220,7 @@ struct WorldState {
     std::set<std::string> quarries_guarded;     // quarry cells already spawned
     std::map<std::string, BenchStore> stores;   // bench key -> its slots
     std::map<std::string, SteamState> steam;    // steam part key -> its state
+    std::map<std::string, WaterState> water;    // water part / town water point key -> its state
     int64_t day = 0;
 };
 
@@ -1238,6 +1254,11 @@ inline std::string save_text(const WorldState& w) {
         std::snprintf(b, sizeof b, " %.3f %.3f %.3f %.3f %.2f %.2f %.2f %d", x.fuel_mj, x.damper, x.fire, x.throttle, x.governor, x.water_c, x.metal_c, x.burnt);
         o << "steam " << k << b << "\n";
     }
+    for (const auto& [k, x] : w.water) {
+        char b[96];
+        std::snprintf(b, sizeof b, " %d %.3f", x.steady, x.supply);
+        o << "water " << k << b << "\n";
+    }
     for (const auto& [k, st] : w.stores) {
         if (st.in.empty() && st.out.empty()) continue;
         o << "store " << k << " " << (st.in.empty() ? "-" : stacks_text(st.in)) << " " << (st.out.empty() ? "-" : stacks_text(st.out)) << "\n";
@@ -1270,6 +1291,10 @@ inline WorldState load_text(const std::string& text) {
         else if (key == "steam") {
             std::string k; SteamState x; l >> k >> x.fuel_mj >> x.damper >> x.fire >> x.throttle >> x.governor >> x.water_c >> x.metal_c >> x.burnt;
             if (!k.empty() && l) w.steam[k] = x;
+        }
+        else if (key == "water") {
+            std::string k; WaterState x; l >> k >> x.steady >> x.supply;
+            if (!k.empty() && l) w.water[k] = x;
         }
         else if (key == "quarry") { std::string q; l >> q; if (!q.empty()) w.quarries_guarded.insert(q); }
         else if (key == "store") {
@@ -1419,7 +1444,8 @@ inline std::vector<Spot> nearest_spots(std::vector<Spot> v, double x, double z, 
 // pressed. One format for both, so the host's screen and a joiner's are the same code.
 // PutIn: a = carried item id into the open bench's input slots; TakeOut: a = slot, b = 0 input / 1 output.
 // Steam: the open steam part's setting a (anyapocalypse_steam.h Setting) to b (percent, or rev/s for the governor).
-enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Steam, Last = Steam };
+// WaterSource: the open water part's button a (anyapocalypse_water.h Do) with b (on/off, or the carried item id to fill).
+enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Steam, WaterSource, Last = WaterSource };
 struct Row { std::string label, detail, button; Act act = Act::None; int a = 0, b = 0; bool enabled = true; std::string id; };
 struct Tab { std::string name; std::vector<Row> rows; };
 struct Screen {
