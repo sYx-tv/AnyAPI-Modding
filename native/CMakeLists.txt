@@ -565,6 +565,32 @@ add_executable(anylaser_logic_test tests/anylaser_logic_test.cpp)
 target_compile_options(anylaser_logic_test PRIVATE /UNDEBUG /EHsc /utf-8)
 add_test(NAME anylaser_logic COMMAND anylaser_logic_test)
 
+# AnyModelLab: Blender part models (.glb / .obj) as test parts (docs/development/part-models.md). Every model file in
+# native/models/anymodellab is baked into the DLL at build time; players can also drop files into
+# "AnyAPI and Modding/AnyModelLab". Any mod can bake models the same way: embed_models.cmake + part_model.h.
+file(GLOB ANYMODELLAB_MODELS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/models/anymodellab/*")
+set(ANYMODELLAB_EMBEDDED "${CMAKE_CURRENT_BINARY_DIR}/generated/anymodellab_embedded.h")
+add_custom_command(OUTPUT "${ANYMODELLAB_EMBEDDED}"
+  COMMAND "${CMAKE_COMMAND}" -DMODELS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/models/anymodellab -DOUT=${ANYMODELLAB_EMBEDDED} -DNAMESPACE=anymodellab
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/part_models/embed_models.cmake"
+  DEPENDS ${ANYMODELLAB_MODELS} "${CMAKE_CURRENT_SOURCE_DIR}/tools/part_models/embed_models.cmake"
+  COMMENT "Baking AnyModelLab part models" VERBATIM)
+add_library(AnyModelLab SHARED anymodellab_mod.cpp "${ANYMODELLAB_EMBEDDED}")
+target_include_directories(AnyModelLab PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/experimental/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_options(AnyModelLab PRIVATE /W3 /EHsc /utf-8)
+anyapi_version_resource(AnyModelLab AnyModelLab)
+add_executable(part_model_test tests/part_model_test.cpp)
+target_compile_options(part_model_test PRIVATE /UNDEBUG /EHsc /utf-8)
+add_test(NAME part_model COMMAND part_model_test "${CMAKE_CURRENT_SOURCE_DIR}/models/anymodellab/sample_firebox.glb"
+         "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/part_models/sample_firebox.obj")
+add_executable(part_model_cli tools/part_models/part_model_cli.cpp)
+target_compile_options(part_model_cli PRIVATE /EHsc /utf-8)
+add_executable(zombie_model_test tests/zombie_model_test.cpp)
+target_compile_options(zombie_model_test PRIVATE /UNDEBUG /EHsc /utf-8)
+add_test(NAME zombie_model COMMAND zombie_model_test)
+add_executable(zombie_cli tools/part_models/zombie_cli.cpp)
+target_compile_options(zombie_cli PRIVATE /EHsc /utf-8)
+
 add_executable(avo_wheels_logic_test tests/avo_wheels_logic_test.cpp)
 target_compile_options(avo_wheels_logic_test PRIVATE /UNDEBUG /EHsc /utf-8)
 add_test(NAME avo_wheels_logic COMMAND avo_wheels_logic_test)
