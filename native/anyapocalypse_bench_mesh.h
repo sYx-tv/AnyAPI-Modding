@@ -435,7 +435,12 @@ inline bool build_bench(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
     return !mb.verts.empty();
 }
 // Nate's bench picks: until he picks, design A. Returns false for parts with no design (base pieces).
-inline int picked_bench(const std::string& id) { (void)id; return 0; }
+inline int picked_bench(const std::string& id) {   // Nate's picks 2026-12-09
+    static const char* b[] = {"apoc_bench_sawmill", "apoc_bench_gunsmith", "apoc_bench_stove", "apoc_bench_fab_lab",
+                              "apoc_gen_wood", "apoc_gen_coal", "apoc_gen_diesel", "apoc_material_rack", "apoc_base_beacon"};
+    for (const char* x : b) if (id == x) return 1;
+    return 0;
+}
 // The shipped bench look on the part grid: the box corner at (-cell/2, -cell/2, -cell/2), as the parts' meshes are.
 inline bool build_bench_picked(MeshBuilder& mb, const std::string& id, const int cells[3], double cell) {
     if (!build_bench(mb, id, picked_bench(id), {cells[0] * cell, cells[1] * cell, cells[2] * cell})) return false;
