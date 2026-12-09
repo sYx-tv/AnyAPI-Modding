@@ -85,6 +85,7 @@ constexpr ptrdiff_t part_tech_tier = 728, part_spawn_probability = 736;
 constexpr ptrdiff_t item_world_id = 64 + 24;
 constexpr ptrdiff_t item_world_definition = 144;
 constexpr ptrdiff_t ammo_count = 152;
+constexpr ptrdiff_t item_is_loot = 128;      // server_scene.item_world.m_is_loot (atlas, items)
 constexpr ptrdiff_t part_stack_count = 184;
 constexpr ptrdiff_t part_definition = 216;
 constexpr ptrdiff_t property_value = 24;
@@ -720,6 +721,10 @@ int give(uint8_t* scene, const std::string& id, int count, Vec3 at) {
             if (!item.ptr) break;
             int32_t n = count - made;
             component_set(item.ptr, pi->second, &n);
+            // Mark it as found loot (item_world.m_is_loot +128): the host only unlocks a part for building when a
+            // loot item is picked up (server_peer.unlocked_item.container.process_item_unlock), so a crafted bench
+            // stayed locked (Nate 2026-12-09, Forge). Likely; proven when a crafted bench places.
+            if (anymaker::readable(item.ptr + off::item_is_loot, 1)) item.ptr[off::item_is_loot] = 1;
             made += n;
         } else if (ii != T.item_defs.end()) {
             create_item(&item, ii->second, scene);

@@ -109,6 +109,8 @@ enum class Tool { None, Axe, Pickaxe, Sledge, Chainsaw, Wrench, Grinder, Torch, 
 struct ToolDef {
     const char* id; const char* name; const char* text; const char* template_class; Tool tool; int tier; const char* loot_group; double spawn;
 };
+// Damage comes from the template class (player swing: knife 0.35, machete 0.55, axe 0.75; atlas items), so the
+// weapons use the hardest-hitting class that fits. Per-item damage and reach need a client melee hook (not yet).
 inline constexpr ToolDef kTools[] = {
     {"apoc_pickaxe", "Pickaxe", "Mines rock and ore. Hit stone and outcrops.", "melee_axe", Tool::Pickaxe, 1, "construction", 0.05},
     {"apoc_sledgehammer", "Sledgehammer", "Breaks rock fast, gives less ore. Also a brutal weapon.", "melee_axe", Tool::Sledge, 1, "construction", 0.05},
@@ -116,9 +118,9 @@ inline constexpr ToolDef kTools[] = {
     {"apoc_wrench_set", "Wrench Set", "Salvage: slow and quiet, gets parts back whole (worn).", "melee_knife", Tool::Wrench, 1, "mechanical", 0.06},
     {"apoc_angle_grinder", "Angle Grinder", "Salvage: fast and loud, scrap only.", "melee_machete", Tool::Grinder, 2, "mechanical", 0.04},
     {"apoc_cutting_torch", "Cutting Torch", "Salvage: cuts heavy frames other tools can't. Medium noise.", "melee_knife", Tool::Torch, 3, "mechanical", 0.02},
-    {"apoc_pry_bar", "Pry Bar", "Salvage: quick and quiet, wheels, doors, panels and glass.", "melee", Tool::PryBar, 0, "mechanical", 0.08},
-    {"apoc_pipe_club", "Pipe Club", "A length of pipe with a heavy end.", "melee", Tool::None, 0, "weapons", 0.06},
-    {"apoc_spear", "Spear", "Keeps them at arm's length.", "melee_knife", Tool::None, 0, "weapons", 0.04},
+    {"apoc_pry_bar", "Pry Bar", "Salvage: quick and quiet, wheels, doors, panels and glass.", "melee_machete", Tool::PryBar, 0, "mechanical", 0.08},
+    {"apoc_pipe_club", "Pipe Club", "A length of pipe with a heavy end.", "melee_machete", Tool::None, 0, "weapons", 0.06},
+    {"apoc_spear", "Spear", "Keeps them at arm's length.", "melee_machete", Tool::None, 0, "weapons", 0.04},
     {"apoc_cleaver", "Scrap Cleaver", "A sharpened slab of scrap.", "melee_machete", Tool::None, 1, "weapons", 0.04},
 };
 inline constexpr int kToolCount = int(sizeof(kTools) / sizeof(kTools[0]));
