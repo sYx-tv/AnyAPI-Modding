@@ -51,6 +51,9 @@
 #include "anyapocalypse_water.h"
 #include "anyapocalypse_water_mesh.h"
 #include "anyapocalypse_water_bindings.h"
+#include "anyapocalypse_drills.h"
+#include "anyapocalypse_drill_mesh.h"
+#include "anyapocalypse_drill_bindings.h"
 #include "steam_messages.h"
 #include "route_cell.h"
 #include "vehicle_reads.h"
@@ -469,6 +472,17 @@ std::string write_steam_mesh(const std::filesystem::path& game, const L::PartDef
     return "meshes/components/" + name + ".mesh";
 }
 
+// A drill head's or ore bin's look (anyapocalypse_drill_mesh.h), on the same stock header.
+std::string write_drill_mesh(const std::filesystem::path& game, const L::PartDef& p, const std::vector<uint8_t>& stock) {
+    anylaser::MeshBuilder b;
+    if (!anyapocalypse::looks::build_drill_picked(b, p.id, p.cells, L::cell_metres())) return write_part_mesh(game, p, stock);
+    std::string name = std::string(p.id) + "_look";
+    std::vector<uint8_t> mesh = anylaser::encode_mesh(stock, b, name.c_str());
+    std::filesystem::path file = game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh");
+    if (mesh.empty() || !write_text(file, std::string(mesh.begin(), mesh.end()))) return write_part_mesh(game, p, stock);
+    return "meshes/components/" + name + ".mesh";
+}
+
 bool write_parts(const std::filesystem::path& game) {
     std::string s = read_text(game / L"rom" / L"meshes" / L"components" / L"compass_sensor_a.mesh");
     std::vector<uint8_t> stock(s.begin(), s.end());
@@ -476,10 +490,11 @@ bool write_parts(const std::filesystem::path& game) {
     int looks = 0;
     for (int i = 0; i < L::kPartCount; ++i) {
         const L::PartDef& p = L::kParts[i];
-        bool wet = anyapocalypse::water::is_water(p.kind), own_class = wet || steam::is_steam(p.kind);
-        std::string mesh = own_class ? write_steam_mesh(game, p, stock) : write_part_mesh(game, p, stock);
+        bool wet = anyapocalypse::water::is_water(p.kind), own_class = wet || steam::is_steam(p.kind), mining = anyapocalypse::drill::is_ours(p.kind);
+        std::string mesh = mining ? write_drill_mesh(game, p, stock) : own_class ? write_steam_mesh(game, p, stock) : write_part_mesh(game, p, stock);
         if (mesh.find("compass_sensor_a") == std::string::npos) ++looks;
-        out += (wet ? anyapocalypse::water::water_entry(p, mesh) : steam::is_steam(p.kind) ? steam::steam_entry(p, mesh) : L::part_entry(p, mesh)) + (i + 1 < L::kPartCount ? ",\n" : "\n");
+        out += (mining ? anyapocalypse::drill::part_entry(p, mesh) : wet ? anyapocalypse::water::water_entry(p, mesh) : steam::is_steam(p.kind) ? steam::steam_entry(p, mesh) : L::part_entry(p, mesh)) +
+               (i + 1 < L::kPartCount ? ",\n" : "\n");
     }
     out += "  ]\n}\n";
     std::filesystem::path file = g_data_dir / L"apoc_parts.json";
@@ -1712,7 +1727,8 @@ const Placed* target_of(uint8_t* peer, double yaw, const WornSeen** worn = nullp
     std::vector<L::Target> t;
     std::vector<const Placed*> who;
     for (const auto& x : T.placed) {
-        if (x.def->kind == L::PartKind::Base || dist2(x.at, p) > 6 * 6 || (x.furn && !x.furn->use_key)) continue;
+        // Base pieces have no menu; an Ore Bin is the game's own storage (its use key opens the grid).
+        if (x.def->kind == L::PartKind::Base || x.def->kind == L::PartKind::Bin || dist2(x.at, p) > 6 * 6 || (x.furn && !x.furn->use_key)) continue;
         t.push_back({x.at.x, flat ? eye[1] : x.at.y, x.at.z, x.furn ? x.furn->radius : L::part_radius(*x.def)});
         who.push_back(&x);
     }
@@ -1764,6 +1780,8 @@ void burn_fuel(uint8_t* scene, double dt) {
 #include "anyapocalypse_steam.inc"
 // ------------------------------------------------------------------ water (rain catcher, well, town water points)
 #include "anyapocalypse_water.inc"
+// ------------------------------------------------------------------ vehicle drills, ore bins, the carried load
+#include "anyapocalypse_drill.inc"
 
 // ------------------------------------------------------------------ the Workshop screen (built for one player)
 std::string inputs_text(const L::Recipe& r, const std::vector<L::Have>& have) {
@@ -1840,7 +1858,7 @@ L::Screen worn_panel(uint8_t* peer, const WornSeen& e) {
 }
 
 // `look`: the player's facing (for the look target without the view binding); `menu`: the part menu he has open.
-L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open, double look = 0, const L::Request* menu = nullptr) {
+L::Screen build_screen_rows(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open, double look, const L::Request* menu) {
     L::Screen s;
     const WornSeen* worn_target = nullptr;
     const Placed* target = target_of(peer, look, &worn_target);
@@ -1991,6 +2009,12 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
     s.footer = std::to_string(T.recipes.size()) + " recipes. Benches work within 4 m. AnyApocalypse " + L::kVersion;
     return s;
 }
+// The screen plus the player's carried load (APOC_WEIGHT): every message carries it, so every PC slows its own player.
+L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open, double look = 0, const L::Request* menu = nullptr) {
+    L::Screen s = build_screen_rows(scene, peer, peer_id, open, look, menu);
+    s.load_kg = haulglue::carried_kg(carried(peer_inventory(peer)));
+    return s;
+}
 
 
 // One part's own menu (opened by looking at it and pressing the use key): its state, fuel slot, input and output
@@ -2004,6 +2028,7 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
     std::vector<L::Have> have = haves_of(carry);
     if (steam::is_steam(p.def->kind)) return steamglue::panel(p, have);
     if (anyapocalypse::water::is_water(p.def->kind)) return waterglue::panel(p, carry);
+    if (anyapocalypse::drill::is_drill(p.def->kind)) return drillglue::panel(p, have);
     double left = fuel_left(p);
     L::Tab main{p.furn ? std::string(L::kBenchNames[int(p.def->bench)]) : std::string(p.def->name), {}};
     if (p.def->kind != L::PartKind::Bench) main.name = p.def->name;
@@ -2363,6 +2388,10 @@ void repair_part(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Reques
     const WornSeen* seen = worn_by(q.a, q.b);
     if (seen && dist2(seen->at, at) > 9 * 9) { toast(peer_id, "Get closer to it to repair it."); return; }
     L::WearKind kind = seen ? seen->kind : L::WearKind::Engine;
+    if (const Placed* drill = seen ? nullptr : placed_by(q.a, q.b); drill && anyapocalypse::drill::is_drill(drill->def->kind)) {   // APOC_DRILL: a drill's bit
+        if (dist2(drill->at, at) > 9 * 9) { toast(peer_id, "Get closer to it to repair it."); return; }
+        kind = L::WearKind::Pump;
+    }
     std::vector<L::Stack> cost = L::repair_cost_for(w->second, kind);
     if (cost.empty()) return;
     uint8_t* inventory = peer_inventory(peer);
@@ -3041,6 +3070,7 @@ void host_tick(uint8_t* scene) {
     }
     steamglue::tick(scene);   // every tick: the steam parts' contents and crankshafts
     waterglue::tick(scene);   // every tick: rain into the catchers, the wells' pumps and shafts
+    drillglue::tick(scene);   // every tick: the drill heads' shafts, cuts and deliveries (APOC_DRILL)
     doom_props(scene);
     static double built = 0;
     if (now - built >= (g_host_open ? 0.25 : 0.3)) {
@@ -3427,7 +3457,7 @@ void draw(const AnyFrameV1* f, void*) {
         if (seconds_now() - map_at > 1) { map_at = seconds_now(); pins::update(g_ready && gameplay() && survival_mode(), g_have_pos, g_pos_x, g_pos_z); }
     }
     treefx::tick(g_ready && gameplay() && survival_mode());   // felled trees out of the loaded client tiles, at once
-    if (!live) { if (g_open) close_screen(); return; }
+    if (!live) { haulglue::set_load(-1); if (g_open) close_screen(); return; }
     {   // the local player's facing, for where made things drop
         static AnySessionPlayersV1 players;
         static double at = 0;
@@ -3445,6 +3475,17 @@ void draw(const AnyFrameV1* f, void*) {
     }
     g_host_yaw = g_yaw;
     L::Screen s = shown_screen();
+    {   // APOC_WEIGHT: the load from the latest screen (the host's own, or the host's message), and its HUD line
+        L::Screen now = screen_now();
+        haulglue::set_load(now.load_kg);
+        std::string line = anyapocalypse::haul::hud_text(now.load_kg);
+        if (!line.empty() && !g_open) {
+            float lw = 360, lx = float(f->width) - lw - 24, ly = float(f->height) * 0.86f;
+            bool heavy = now.load_kg > anyapocalypse::haul::kComfortKg;
+            box(lx, ly, lw, 28, 0xc0161a1d, 6);
+            text(lx, ly, lw, 28, wide(line), 14, heavy ? (now.load_kg > anyapocalypse::haul::kMaxKg ? 0xff6a6ae8 : 0xff6ac6e8) : 0xffd0d4d8, ANY_GPU_NOWRAP | ANY_GPU_VCENTER | ANY_GPU_CENTER);
+        }
+    }
     if (!s.status.empty() && s.status != g_last_status) { g_last_status = s.status; g_status_until = seconds_now() + 6; }
     if (g_open) { host.capture_input(1); draw_screen(f, s); return; }
     float w = 560, x = (float(f->width) - w) / 2;
@@ -3853,6 +3894,7 @@ void remove() {
 
 // ================================================================== install (background thread)
 void remove_hooks() {
+    haulglue::remove();
     steamglue::remove();
     melee::remove();
     pose::remove();
@@ -3969,6 +4011,8 @@ void install() {
         wearglue::install();    // APOC_WEAR: worn engines, gearboxes and alternators scale their own outputs (host)
         steamglue::install();   // modular steam: contents and shaft functions, the impeller tick (host)
         waterglue::install();   // water: the weather read, on the steam glue's content and shaft functions (host)
+        drillglue::install();   // APOC_DRILL: drill heads on the steam glue's shaft functions and gathering's raycast (host)
+        haulglue::install();    // APOC_WEIGHT: a heavy load slows the local player (every PC)
         {   // Stripped props break and go (needs gathering's raycast); damage first is optional.
             auto d = (destroy_prop_t)f(bind::destroy_prop);
             auto g = (prop_damage_t)f(bind::prop_damage);

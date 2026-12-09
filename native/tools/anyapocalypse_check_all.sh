@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every AnyApocalypse check in one go (Linux, needs g++ and g++-mingw-w64-x86-64-posix):
-#   1. the logic, steam and water unit tests, 2. the balance check (tools/anyapocalypse_check.py),
+#   1. the logic, steam, water and drill unit tests, 2. the balance check (tools/anyapocalypse_check.py),
 #   3. the cloud cross-compile of the bundle (AnyCareer + AnyApocalypse) and its export table.
 # Usage: native/tools/anyapocalypse_check_all.sh [output dir]   (the DLL lands there, default /tmp/apoc)
 set -euo pipefail
@@ -13,6 +13,8 @@ g++ -std=c++20 -O1 -Wall -Wno-unused -I "$here" "$here/tests/anyapocalypse_steam
 "$out/apoc_steam_test"
 g++ -std=c++20 -O1 -Wall -Wno-unused -I "$here" "$here/tests/anyapocalypse_water_test.cpp" -o "$out/apoc_water_test"
 "$out/apoc_water_test"
+g++ -std=c++20 -O1 -Wall -Wno-unused -I "$here" "$here/tests/anyapocalypse_drill_test.cpp" -o "$out/apoc_drill_test"
+"$out/apoc_drill_test"
 echo "== balance"
 python3 "$here/tools/anyapocalypse_check.py"
 echo "== cross-compile"
