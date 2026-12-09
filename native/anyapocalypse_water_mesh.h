@@ -225,7 +225,7 @@ inline bool build_water(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
     return false;
 }
 // Nate's water picks: design A until he picks.
-inline int picked_water(const std::string& id) { (void)id; return 0; }
+inline int picked_water(const std::string& id) { return id == "apoc_rain_catcher" ? 1 : 0; }   // Nate 2026-12-09: 1B catcher, 2A well
 // The shipped look on the part grid (box corner at -cell/2, as the other parts' meshes).
 inline bool build_water_picked(MeshBuilder& mb, const std::string& id, const int cells[3], double cell) {
     if (!build_water(mb, id, picked_water(id), {cells[0] * cell, cells[1] * cell, cells[2] * cell})) return false;
