@@ -236,17 +236,17 @@ inline constexpr PartDef kParts[] = {
     {"apoc_bench_sawmill", "Sawmill", "Saws logs into planks and firewood. Look at it and press E.", PartKind::Bench, Bench::Sawmill, Fuel::None, {18, 10, 9}, {150, 110, 70}, 0, 0.03, 0},
     {"apoc_bench_workbench", "Workbench", "Blocks, seats, frames, base pieces, tools and melee weapons. Look at it and press E.", PartKind::Bench, Bench::Workbench, Fuel::None, {18, 11, 9}, {120, 90, 60}, 0, 0.04, 0},
     {"apoc_bench_forge", "Forge", "Smelts ore, scrap and sand. Burns wood, charcoal or coal you put in.", PartKind::Bench, Bench::Forge, Fuel::None, {12, 12, 12}, {90, 50, 40}, 1, 0.02, 0},
-    {"apoc_bench_machine_shop", "Machine Shop", "Engines, gearboxes, turbos and wheels. Needs a running generator nearby.", PartKind::Bench, Bench::MachineShop, Fuel::None, {20, 12, 10}, {70, 90, 110}, 2, 0.015, 0},
-    {"apoc_bench_electronics", "Electronics Bench", "Wiring, electronics, sensors and controllers. Needs a running generator nearby.", PartKind::Bench, Bench::Electronics, Fuel::None, {14, 10, 8}, {50, 120, 90}, 2, 0.015, 0},
-    {"apoc_bench_refinery", "Refinery", "Diesel, lubricant, plastic, rubber and gunpowder. Needs a running generator nearby.", PartKind::Bench, Bench::Refinery, Fuel::None, {14, 20, 14}, {170, 140, 40}, 2, 0.01, 0},
+    {"apoc_bench_machine_shop", "Machine Shop", "Engines, gearboxes, turbos and wheels. Needs power: bolt on an electric port, cable it to a generator.", PartKind::Bench, Bench::MachineShop, Fuel::None, {20, 12, 10}, {70, 90, 110}, 2, 0.015, 0},
+    {"apoc_bench_electronics", "Electronics Bench", "Wiring, electronics, sensors and controllers. Needs power: bolt on an electric port, cable it to a generator.", PartKind::Bench, Bench::Electronics, Fuel::None, {14, 10, 8}, {50, 120, 90}, 2, 0.015, 0},
+    {"apoc_bench_refinery", "Refinery", "Diesel, lubricant, plastic, rubber and gunpowder. Needs power: bolt on an electric port, cable it to a generator.", PartKind::Bench, Bench::Refinery, Fuel::None, {14, 20, 14}, {170, 140, 40}, 2, 0.01, 0},
     {"apoc_bench_gunsmith", "Gunsmith Bench", "Guns, ammunition and attachments.", PartKind::Bench, Bench::Gunsmith, Fuel::None, {16, 10, 8}, {60, 60, 66}, 2, 0.01, 0},
     {"apoc_bench_stove", "Camp Stove", "Cooks meals and boils water. Burns wood or charcoal.", PartKind::Bench, Bench::Stove, Fuel::None, {8, 8, 8}, {80, 80, 80}, 0, 0.04, 0},
-    {"apoc_bench_fab_lab", "Fab Lab", "Top-tier and military gear. Needs bunker materials and a strong generator.", PartKind::Bench, Bench::FabLab, Fuel::None, {20, 14, 12}, {200, 200, 210}, 4, 0.0, 0},
+    {"apoc_bench_fab_lab", "Fab Lab", "Top-tier and military gear. Needs bunker materials and a strong generator on its cable.", PartKind::Bench, Bench::FabLab, Fuel::None, {20, 14, 12}, {200, 200, 210}, 4, 0.0, 0},
     {"apoc_gen_wood", "Wood Generator", "Burns logs, planks or charcoal for power. Smoky and loud.", PartKind::Generator, Bench::Hand, Fuel::Wood, {12, 12, 10}, {110, 70, 50}, 1, 0.02, 0},
     {"apoc_gen_coal", "Coal Generator", "Burns coal or charcoal. Steady power.", PartKind::Generator, Bench::Hand, Fuel::Coal, {14, 12, 12}, {40, 40, 44}, 2, 0.01, 0},
     {"apoc_gen_diesel", "Diesel Generator", "Burns diesel or biofuel. Strongest, quietest.", PartKind::Generator, Bench::Hand, Fuel::Diesel, {14, 10, 10}, {180, 40, 30}, 3, 0.008, 0},
     {"apoc_planter", "Planter Bed", "Plant a crop (look at it and press E), water it, harvest it days later.", PartKind::Planter, Bench::Hand, Fuel::None, {24, 4, 12}, {90, 60, 30}, 0, 0.03, 0},
-    {"apoc_fridge", "Powered Fridge", "Keeps food from spoiling while a generator runs nearby.", PartKind::Fridge, Bench::Hand, Fuel::None, {10, 20, 10}, {225, 225, 225}, 2, 0.02, 0},
+    {"apoc_fridge", "Powered Fridge", "Keeps food cold while a generator on its cable runs.", PartKind::Fridge, Bench::Hand, Fuel::None, {10, 20, 10}, {225, 225, 225}, 2, 0.02, 0},
     {"apoc_material_rack", "Material Rack", "A marker for your stockpile; materials count from crates within 4 m when crafting.", PartKind::Rack, Bench::Hand, Fuel::None, {18, 20, 6}, {100, 100, 90}, 0, 0.02, 0},
     {"apoc_base_beacon", "Base Beacon", "Claims a base: crew respawn point, map pin, and the zone zombies hunt when you make noise.", PartKind::Beacon, Bench::Hand, Fuel::None, {6, 18, 6}, {240, 160, 30}, 1, 0.0, 0},
     {"apoc_wall_wood", "Wooden Wall", "2 m base wall. Weakest tier.", PartKind::Base, Bench::Hand, Fuel::None, {24, 24, 2}, {130, 95, 60}, 0, 0.0, 0},
@@ -266,6 +266,137 @@ inline const PartDef* part_def(const std::string& id) {
 }
 inline bool is_bench(const PartDef* p) { return p && p->kind == PartKind::Bench; }
 inline double cell_metres() { return 1.0 / 12.0; }
+
+// ------------------------------------------------------------------ APOC_POWER: cable networks
+// Nate: "they should need an electric port from the generator and the workbench connected w a electric cable".
+// Stock electric parts (batteries, lights, alternators) carry no electric node of their own: they take a stock
+// electric port (electric_port_straight / _angle) bolted onto one of their "port" faces, and the electric cable
+// tool links ports. Which port a face takes is the definition's mateable_port_types bit set (stock: electric_port 1,
+// data_port 2, battery and lights 3). Our powered parts get bit 1 too; the mod reads, once a second, which game
+// island each port's mated part sits on (the game floods islands itself) and does the sums below per island.
+inline constexpr int kPortElectric = 1, kPortData = 2;
+inline bool takes_power_cable(const PartDef& p) {
+    return p.kind == PartKind::Generator || p.kind == PartKind::Fridge || (p.kind == PartKind::Bench && kBenchPower[int(p.bench)] == Power::Electric);
+}
+inline int port_types(const PartDef& p) { return kPortData | (takes_power_cable(p) ? kPortElectric : 0); }
+// Watts: a bench draws while a job runs at it and needs that much spare to be called powered; a fridge always draws.
+inline constexpr double kBenchWatts[kBenchCount] = {0, 0, 0, 0, 2000, 600, 1500, 0, 0, 4000};
+inline constexpr double kFridgeWatts = 150;
+inline double generator_watts(Fuel f) { return f == Fuel::Wood ? 2500 : f == Fuel::Coal ? 4000 : f == Fuel::Diesel ? 6000 : 0; }
+inline double part_watts(const PartDef& p) { return p.kind == PartKind::Fridge ? kFridgeWatts : p.kind == PartKind::Bench ? kBenchWatts[int(p.bench)] : 0; }
+inline constexpr double kChargeEfficiency = 0.9;   // a surplus charges the batteries on the network at 90%
+inline constexpr double kBatteryCoverSeconds = 60; // a battery short of a minute's draw counts as flat
+inline constexpr double kPlugRange = 2.0;          // metres: town furniture counts a powered electric port this close as its plug
+
+// One electric island as the mod sums it: running generators feed it, consumers draw from it, stock batteries on
+// it buffer (their charge is the game's own vehicle_electric_content, which stock lights and motors also use).
+struct Network {
+    double supply = 0, demand = 0;     // W
+    double stored = 0, capacity = 0;   // J in the batteries on it
+    int generators = 0, running = 0, consumers = 0;
+};
+struct NetTick { double battery_delta = 0; bool brownout = false; };
+// `dt` seconds of a network: a surplus charges the batteries, a shortfall comes out of them; when they run dry the
+// network browns out (no consumer on it runs that second).
+inline NetTick tick_network(const Network& n, double dt) {
+    NetTick t;
+    if (dt <= 0) return t;
+    double net = n.supply - n.demand;
+    if (net >= 0) t.battery_delta = std::min(net * dt * kChargeEfficiency, std::max(0.0, n.capacity - n.stored));
+    else if (n.stored >= -net * dt) t.battery_delta = net * dt;
+    else { t.battery_delta = -std::max(0.0, n.stored); t.brownout = true; }
+    return t;
+}
+enum class PowerState { NoCable, NoGenerator, Short, Connected };
+// Whether a consumer of `watts` runs on network `n`; `drawing`: its watts are already counted in n.demand.
+inline PowerState power_state(bool cabled, const Network& n, double watts, bool drawing) {
+    if (!cabled) return PowerState::NoCable;
+    if (n.running == 0 && n.stored <= 0) return PowerState::NoGenerator;
+    double spare = n.supply - (drawing ? n.demand - watts : n.demand);
+    if (spare >= watts || n.stored >= (watts - std::max(0.0, spare)) * kBatteryCoverSeconds) return PowerState::Connected;
+    return n.running == 0 ? PowerState::NoGenerator : PowerState::Short;
+}
+inline std::string watts_text(double w) {
+    char b[32];
+    if (w >= 1000) std::snprintf(b, sizeof b, "%.1f kW", w / 1000); else std::snprintf(b, sizeof b, "%.0f W", w);
+    return b;
+}
+inline std::string network_text(const Network& n) {
+    std::string net = "Network: " + watts_text(n.supply) + " from " + std::to_string(n.running) + " running generator" + (n.running == 1 ? "" : "s") +
+                      ", " + watts_text(n.demand) + " in use";
+    if (n.capacity > 0) { char b[64]; std::snprintf(b, sizeof b, ", batteries %.2f of %.2f kWh", n.stored / 3.6e6, n.capacity / 3.6e6); net += b; }
+    return net + ".";
+}
+// The bench menu's power row: "Power: connected / no cable / no generator running / not enough", and the watts.
+inline std::pair<std::string, std::string> power_text(PowerState s, const Network& n, double watts, bool plug) {
+    std::string need = "Draws " + watts_text(watts) + " while it works. ";
+    std::string net = network_text(n);
+    switch (s) {
+        case PowerState::NoCable:
+            return {"Power: no cable", need + (plug ? "Put a stock electric port within 2 m of it and cable that port to a generator's port."
+                                                    : "Bolt a stock electric port on it and run the electric cable to a port on a generator.")};
+        case PowerState::NoGenerator:
+            return {"Power: no generator running", need + (n.generators ? "The generator on its cable has no fuel. " : "Nothing on its cable makes power. ") + net};
+        case PowerState::Short: return {"Power: not enough", need + net};
+        default: return {"Power: connected", need + net};
+    }
+}
+
+// ------------------------------------------------------------------ APOC_FURN: the towns' own machines as benches
+// Building furniture (class "furniture", is_building_furniture) does nothing in the stock game. These ids work as
+// one of our parts wherever they stand (in a town building or placed in a base): look + E for its menu, or the
+// Workshop (K) within 4 m. `power` replaces the part's own need: machines need a cable from a generator (through an
+// electric port within kPlugRange, as stock furniture takes no port), hand tools and town cookers need nothing.
+// `use_key` false: an inventory-class piece (cookers, fridges) keeps E for its own storage and works from the Workshop.
+struct FurnitureDef { const char* id; const char* as_part; Power power; bool use_key; double radius; };
+inline constexpr FurnitureDef kFurniture[] = {
+    {"metal_lathe_a", "apoc_bench_machine_shop", Power::Electric, true, 1.2},
+    {"metal_milling_machine_a", "apoc_bench_machine_shop", Power::Electric, true, 1.2},
+    {"metal_bandsaw_a", "apoc_bench_machine_shop", Power::Electric, true, 1.0},
+    {"workshop_desk_a", "apoc_bench_workbench", Power::None, true, 1.3},
+    {"workshop_desk_b", "apoc_bench_workbench", Power::None, true, 1.3},
+    {"saw_setup_a", "apoc_bench_sawmill", Power::None, true, 1.3},
+    {"saw_a", "apoc_bench_sawmill", Power::None, true, 1.0},
+    {"chainsaw_jig", "apoc_bench_sawmill", Power::None, true, 1.2},
+    {"log_deck_a", "apoc_bench_sawmill", Power::None, true, 1.5},
+    {"log_conveyor_a", "apoc_bench_sawmill", Power::None, true, 1.5},
+    {"lab_table_a", "apoc_bench_electronics", Power::Electric, true, 1.2},
+    {"lab_table_c", "apoc_bench_electronics", Power::Electric, true, 1.2},
+    {"science_lab_table_a", "apoc_bench_electronics", Power::Electric, true, 1.2},
+    {"lab_chemistry_diagnostics_machine_a", "apoc_bench_electronics", Power::Electric, true, 1.0},
+    {"lab_automated_analyser_a", "apoc_bench_electronics", Power::Electric, true, 1.0},
+    {"lab_centrifuge_a", "apoc_bench_electronics", Power::Electric, true, 0.9},
+    {"lab_standing_autoclave_a", "apoc_bench_refinery", Power::Electric, true, 1.0},
+    {"restaurant_range_b", "apoc_bench_stove", Power::None, true, 1.0},
+    {"fryer_a", "apoc_bench_stove", Power::None, true, 0.9},
+    {"cooker_a", "apoc_bench_stove", Power::None, false, 1.0},
+    {"restaurant_range_a", "apoc_bench_stove", Power::None, false, 1.0},
+    {"restaurant_grill_a", "apoc_bench_stove", Power::None, false, 1.0},
+    {"restaurant_oven_a", "apoc_bench_stove", Power::None, false, 1.0},
+    {"fridge_a", "apoc_fridge", Power::Electric, false, 1.0},
+    {"restaurant_fridge_a", "apoc_fridge", Power::Electric, false, 1.0},
+    {"minifridge_a", "apoc_fridge", Power::Electric, false, 0.8},
+    {"store_freezer_a", "apoc_fridge", Power::Electric, false, 1.2},
+    {"lab_fridge_a", "apoc_fridge", Power::Electric, false, 1.0},
+    {"lab_fridge_b", "apoc_fridge", Power::Electric, false, 1.0},
+    {"lumber_shelving_a", "apoc_material_rack", Power::None, true, 1.3},
+    {"lumber_shelving_b", "apoc_material_rack", Power::None, true, 1.3},
+    {"shelving_a", "apoc_material_rack", Power::None, true, 1.2},
+    {"shelving_b", "apoc_material_rack", Power::None, true, 1.2},
+    {"shelving_c", "apoc_material_rack", Power::None, true, 1.2},
+    {"shelving_d", "apoc_material_rack", Power::None, true, 1.2},
+};
+inline constexpr int kFurnitureCount = int(sizeof(kFurniture) / sizeof(kFurniture[0]));
+inline const FurnitureDef* furniture(const std::string& id) {
+    for (const auto& f : kFurniture) if (id == f.id) return &f;
+    return nullptr;
+}
+// What a placed thing needs: furniture its own row's power, our parts their bench's (fridges: electric).
+inline Power power_need(const PartDef& p, const FurnitureDef* f) {
+    if (f) return f->power;
+    if (p.kind == PartKind::Fridge) return Power::Electric;
+    return p.kind == PartKind::Bench ? kBenchPower[int(p.bench)] : Power::None;
+}
 
 // ------------------------------------------------------------------ recipes
 struct Stack { std::string id; int count = 0; };
@@ -1022,7 +1153,7 @@ inline std::string part_entry(const PartDef& p, const std::string& mesh_path) {
       "category": ")" + category + R"(",
       "tags_generated": "port,",
       "inspection_geometry": [],
-      "mateable_port_types": 2,
+      "mateable_port_types": )" + std::to_string(port_types(p)) + R"(,
       "data_descriptors": [{"type": "type_f64_output", "name": "north_angle"}],
       "tech_tier": )" + tier_text(p.tier, p.spawn) + R"(,
       "spawn_probability": )" + spawn_text(p.spawn) + R"(,

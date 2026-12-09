@@ -10,6 +10,14 @@
 // the Workshop (everything near you in tabs). Stripped map props break and are removed; felled trees drop a log
 // and are left out of their tile the next time it loads.
 //
+// Power (APOC_POWER): powered benches, fridges and generators take the stock electric port on any face; the
+// electric cable tool links ports. Once a second the host reads each vehicle's electric nodes (which island the
+// game flooded each port into, and what part each port mates with), sums generators, consumers and stock batteries
+// per island, charges or drains those batteries, and a bench runs when its network has the watts. If the read
+// fails the 0.1.4 rule (a running generator within 25 m) comes back, logged as mode=radius.
+// Town furniture (APOC_FURN): the stock lathes, desks, saws, lab gear, cookers, fridges and shelves listed in
+// kFurniture work as our benches wherever they stand (an electric port within 2 m is a machine's plug).
+//
 // Co-op: everything runs on the host's server thread. A joiner's Workshop screen (or part menu) is built by the
 // host at the joiner's position and from the joiner's inventory, sent over the mod's own Steam message line
 // (steam_messages.h), and the joiner sends back which button he pressed. Gathering runs on the host's melee hook,
@@ -47,6 +55,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -512,7 +521,11 @@ struct Placed {                                     // one of our parts standing
     int32_t vehicle = 0, component = 0;
     Vec3 at{};
     double seen = 0;
+    const L::FurnitureDef* furn = nullptr;          // a stock furniture piece working as this part (APOC_FURN)
+    uint8_t* comp = nullptr;                        // the game component, valid only during the scan that found it
 };
+// APOC_POWER: what the last scan found about one powered thing's cable.
+struct PowerInfo { bool cabled = false; bool plug = false; L::Network net; L::PowerState state = L::PowerState::NoCable; double watts = 0; bool drawing = false; uintptr_t net_id = 0; };
 struct Job { int id; int32_t peer_id; int recipe; double done_at; Vec3 at; double yaw; std::string bench_key; };   // bench_key: output slots it fills
 struct PropDoom { int32_t id; Vec3 at; double destroy_at; std::string salvage_key; bool damaged; Vec3 push; };   // a stripped prop on its way out
 struct Toast { std::string text; double until = 0; };
@@ -533,6 +546,10 @@ struct Host {
     std::unordered_map<const uint8_t*, double> stock_spawn;                // loot weights as the game loaded them
     std::vector<Placed> placed;
     std::vector<EngineSeen> engines;
+    std::map<std::string, PowerInfo> power;                                // placed key -> its cable and network (APOC_POWER)
+    bool cable_mode = true;                                                // false: the electric read failed, 25 m radius rule
+    std::unordered_map<const uint8_t*, int> def_kind;                      // definition -> 1 electric port, 2 battery, 0 other
+    std::unordered_map<const uint8_t*, const L::FurnitureDef*> furn_of;    // definition -> its furniture row or nullptr (APOC_FURN)
     std::map<std::string, std::vector<L::Quality>> pending_quality;        // crafted part id -> grades waiting to be placed
     std::vector<Job> jobs;
     int next_job = 1;
@@ -857,6 +874,170 @@ template <class F> void for_each_component(uint8_t* vehicle, F&& f) {
     });
 }
 
+// ------------------------------------------------------------------ APOC_POWER: reading the game's electric islands
+// server_scene.vehicle.m_nodes_electric (+1848) holds every electric node of a vehicle (a vector<ptr<node>> at +8);
+// a stock electric port (class electric_port, 552 B) owns one at +480 and keeps the part its port face mates with at
+// +544 (m_mated_component, set in electric_port.add_mating_component: 0.1.27 decompile, 0.2.0 reference layout).
+// The node's m_island (+48) is the island the game flooded it into; the island's m_group (+8, a ref) joins islands.
+// Read only, on the server thread inside the tick, like the rest of the scan. Proven statically; unproven in game.
+namespace eoff {
+constexpr ptrdiff_t vehicle_nodes = 1848 + 8;       // m_nodes_electric.m_nodes
+constexpr ptrdiff_t node_component = 8, node_flood = 16, node_island = 48, node_size = 64;
+constexpr ptrdiff_t island_group = 8;
+constexpr ptrdiff_t port_mated = 544, port_size = 552;
+constexpr ptrdiff_t battery_content = 480;          // battery.m_electric_content {m_energy, m_capacity} (AnyBattery's)
+}
+double fuel_left(const Placed& p);
+struct PortSeen { uint8_t* mated; uintptr_t net; Vec3 at; };
+struct StoreSeen { uintptr_t net; double* content; };
+// 1 electric port, 2 battery holder (stock or AnyBattery pack), 0 anything else; cached per definition.
+int def_kind_of(const uint8_t* def) {
+    auto it = T.def_kind.find(def);
+    if (it != T.def_kind.end()) return it->second;
+    std::string cls = anymaker::readable(def + off::part_class, 16) ? read_string(def + off::part_class) : std::string();
+    int k = cls == "electric_port" ? 1 : cls == "battery" ? 2 : 0;
+    T.def_kind[def] = k;
+    return k;
+}
+// The electric ports of one vehicle: what each mates with and which island it is on. False when the node vector
+// does not look like one (a layout change): the caller then falls back to the radius rule.
+bool read_ports(uint8_t* vehicle, const Mat34& vt, std::vector<PortSeen>& ports, std::vector<StoreSeen>& stores) {
+    const uint8_t* vec = vehicle + eoff::vehicle_nodes;
+    if (!anymaker::readable(vec, sizeof(anymaker::gc_vector_raw))) return false;
+    anymaker::gc_vector_raw v;
+    std::memcpy(&v, vec, sizeof v);
+    if (v.count == 0) return true;
+    if (v.element_size != 8 || v.count < 0 || v.count > 65536 || v.capacity < v.count || v.offset < 0 || v.offset >= v.capacity || !v.buffer ||
+        !anymaker::readable(v.buffer, size_t(v.capacity) * 8)) return false;
+    for (int32_t i = 0; i < v.count; ++i) {
+        uint8_t** slot = v.at<uint8_t*>(i);
+        uint8_t* node = slot ? *slot : nullptr;
+        if (!node || !anymaker::readable(node, eoff::node_size)) continue;
+        uint8_t* comp = rd<uint8_t*>(node, eoff::node_component);
+        if (!comp || !anymaker::readable(comp, eoff::port_size)) continue;
+        const uint8_t* def = rd<const uint8_t*>(comp, off::component_definition);
+        if (!def || def_kind_of(def) != 1) continue;
+        uint8_t* mated = rd<uint8_t*>(comp, eoff::port_mated);
+        if (!mated) mated = rd<uint8_t*>(node, eoff::node_flood);
+        uint8_t* island = rd<uint8_t*>(node, eoff::node_island);
+        uint8_t* group = island && anymaker::readable(island, 24) ? rd<uint8_t*>(island, eoff::island_group) : nullptr;
+        uintptr_t net = reinterpret_cast<uintptr_t>(group ? group : island ? island : node);
+        Mat34 ct{};
+        if (component_transform) component_transform(&ct, comp);
+        ports.push_back({mated, net, world_of(vt, ct)});
+        if (mated && anymaker::readable(mated, eoff::battery_content + 16)) {
+            const uint8_t* md = rd<const uint8_t*>(mated, off::component_definition);
+            if (md && def_kind_of(md) == 2) stores.push_back({net, reinterpret_cast<double*>(mated + eoff::battery_content)});
+        }
+    }
+    return true;
+}
+
+// Once a second after the scan: which network each powered part is on, the sums per network, the batteries
+// charged or drained (the game's own battery content, so stock lights on the same cable see it), each part's state.
+void power_tick(const std::vector<PortSeen>& ports, const std::vector<StoreSeen>& stores, bool read_ok, double dt) {
+    static int logs = 24;
+    static int last_ports = -1, last_cabled = -1;
+    if (T.cable_mode != read_ok) {
+        T.cable_mode = read_ok;
+        log(read_ok ? 0 : 1, "APOC_POWER mode=%s%s", read_ok ? "cable" : "radius", read_ok ? "" : " reason=electric_nodes_unreadable (25 m rule until it reads)");
+    }
+    std::map<std::string, PowerInfo> out;
+    if (!read_ok) { T.power.swap(out); return; }
+    std::unordered_map<const uint8_t*, uintptr_t> net_of;    // mated part -> its network
+    for (const auto& p : ports) if (p.mated) net_of.emplace(p.mated, p.net);
+    std::map<uintptr_t, L::Network> nets;
+    std::map<std::string, uintptr_t> on;                     // placed key -> network
+    for (const auto& p : T.placed) {
+        if (!p.comp) continue;
+        auto it = net_of.find(p.comp);
+        if (it != net_of.end()) on[p.key] = it->second;
+    }
+    // Generators feed their network.
+    for (const auto& g : T.placed) {
+        auto it = on.find(g.key);
+        if (g.def->kind != L::PartKind::Generator || it == on.end()) continue;
+        L::Network& n = nets[it->second];
+        ++n.generators;
+        if (fuel_left(g) > 0) { ++n.running; n.supply += L::generator_watts(g.def->fuel); }
+    }
+    std::set<double*> seen;
+    for (const auto& st : stores) {
+        if (!seen.insert(st.content).second) continue;
+        double e = st.content[0], c = st.content[1];
+        if (!(c > 0) || !(e >= 0) || c > 1e12) continue;
+        L::Network& n = nets[st.net];
+        n.stored += std::min(e, c); n.capacity += c;
+    }
+    // Furniture takes no port: an electric port within kPlugRange is its plug (the best-fed network wins).
+    for (const auto& f : T.placed) {
+        if (!f.furn || L::power_need(*f.def, f.furn) != L::Power::Electric) continue;
+        uintptr_t best = 0; double best_supply = -1;
+        for (const auto& p : ports) {
+            if (dist2(p.at, f.at) > L::kPlugRange * L::kPlugRange) continue;
+            auto n = nets.find(p.net);
+            double sup = n == nets.end() ? 0 : n->second.supply + n->second.stored;
+            if (sup > best_supply) { best_supply = sup; best = p.net; }
+        }
+        if (best) on[f.key] = best;
+    }
+    // Consumers: a bench draws while a job runs at it, a fridge always.
+    for (const auto& p : T.placed) {
+        if (L::power_need(*p.def, p.furn) != L::Power::Electric) continue;
+        PowerInfo& pi = out[p.key];
+        pi.watts = L::part_watts(*p.def);
+        pi.plug = p.furn != nullptr;
+        pi.drawing = p.def->kind == L::PartKind::Fridge;
+        for (const auto& j : T.jobs) if (j.bench_key == p.key) pi.drawing = true;
+        auto it = on.find(p.key);
+        pi.cabled = it != on.end();
+        if (!pi.cabled) continue;
+        L::Network& n = nets[it->second];
+        ++n.consumers;
+        if (pi.drawing) n.demand += pi.watts;
+    }
+    // A second of each network: batteries charge or drain, a dry network browns out.
+    std::set<uintptr_t> brown;
+    for (auto& [id, n] : nets) {
+        L::NetTick t = L::tick_network(n, dt);
+        if (t.brownout) brown.insert(id);
+        if (t.battery_delta == 0 || n.capacity <= 0) continue;
+        std::set<double*> done;
+        for (const auto& st : stores) {
+            if (st.net != id || !done.insert(st.content).second) continue;
+            double& e = st.content[0];
+            double c = st.content[1];
+            if (!(c > 0) || !(e >= 0) || c > 1e12) continue;
+            double share = t.battery_delta > 0 ? (n.capacity - n.stored > 0 ? (c - std::min(e, c)) / (n.capacity - n.stored) : 0)
+                                               : (n.stored > 0 ? std::min(e, c) / n.stored : 0);
+            e = std::max(0.0, std::min(c, e + t.battery_delta * share));
+        }
+        n.stored = std::max(0.0, std::min(n.capacity, n.stored + t.battery_delta));
+    }
+    int cabled = 0;
+    for (auto& [key, pi] : out) {
+        if (!pi.cabled) { pi.state = L::PowerState::NoCable; continue; }
+        ++cabled;
+        uintptr_t id = on[key];
+        pi.net = nets[id]; pi.net_id = id;
+        pi.state = brown.count(id) ? (pi.net.running ? L::PowerState::Short : L::PowerState::NoGenerator) : L::power_state(true, pi.net, pi.watts, pi.drawing);
+    }
+    // Generators get a row too (their network, for their own menu).
+    for (const auto& g : T.placed) {
+        if (g.def->kind != L::PartKind::Generator) continue;
+        PowerInfo& pi = out[g.key];
+        auto it = on.find(g.key);
+        pi.cabled = it != on.end();
+        if (pi.cabled) { pi.net = nets[it->second]; pi.net_id = it->second; pi.state = L::PowerState::Connected; }
+    }
+    if ((int(ports.size()) != last_ports || cabled != last_cabled) && logs > 0) {
+        --logs;
+        log(0, "APOC_POWER mode=cable ports=%d networks=%d batteries=%d cabled_consumers=%d", int(ports.size()), int(nets.size()), int(seen.size()), cabled);
+        last_ports = int(ports.size()); last_cabled = cabled;
+    }
+    T.power.swap(out);
+}
+
 void scan_world(uint8_t* scene, double dt) {
     std::vector<Vec3> players;
     for (int32_t id = 0; id < 64; ++id) {
@@ -867,6 +1048,9 @@ void scan_world(uint8_t* scene, double dt) {
     if (players.empty()) return;
     std::vector<Placed> placed;
     std::vector<EngineSeen> engines;
+    std::vector<PortSeen> ports;
+    std::vector<StoreSeen> stores;
+    bool electric_ok = true;
     double now = seconds_now();
     vehicle_reads::for_each_ref(scene + off::server_vehicles, 65536, [&](uint8_t* vehicle) {
         if (!anymaker::readable(vehicle, off::vehicle_transform + 96)) return true;
@@ -876,6 +1060,7 @@ void scan_world(uint8_t* scene, double dt) {
         for (const auto& p : players) if (dist2(p, vp) < kScanRange * kScanRange) close = true;
         if (!close) return true;
         int32_t vid = rd<int32_t>(vehicle, off::vehicle_id);
+        APOC_TRY { if (!read_ports(vehicle, vt, ports, stores)) electric_ok = false; } APOC_EXCEPT { electric_ok = false; }
         for_each_component(vehicle, [&](uint8_t* c) {
             const uint8_t* def = rd<const uint8_t*>(c, off::component_definition);
             auto it = def ? T.def_ids.find(def) : T.def_ids.end();
@@ -887,7 +1072,17 @@ void scan_world(uint8_t* scene, double dt) {
                 if (!pd) return;
                 Mat34 ct{};
                 component_transform(&ct, c);
-                placed.push_back({pd, key_of(vid, cid), vid, cid, world_of(vt, ct), now});
+                placed.push_back({pd, key_of(vid, cid), vid, cid, world_of(vt, ct), now, nullptr, c});
+                return;
+            }
+            auto fi = T.furn_of.find(def);
+            if (fi == T.furn_of.end()) fi = T.furn_of.emplace(def, L::furniture(id)).first;
+            if (const L::FurnitureDef* f = fi->second) {   // APOC_FURN: a town machine working as one of our parts
+                const L::PartDef* pd = L::part_def(f->as_part);
+                if (!pd) return;
+                Mat34 ct{};
+                component_transform(&ct, c);
+                placed.push_back({pd, key_of(vid, cid), vid, cid, world_of(vt, ct), now, f, c});
                 return;
             }
             if (read_string(def + off::part_class) != "engine") return;
@@ -933,6 +1128,8 @@ void scan_world(uint8_t* scene, double dt) {
     });
     T.placed.swap(placed);
     T.engines.swap(engines);
+    power_tick(ports, stores, electric_ok, dt);
+    for (auto& p : T.placed) p.comp = nullptr;   // component pointers are only good for this scan
 }
 
 // ------------------------------------------------------------------ benches, power, fuel
@@ -941,13 +1138,38 @@ const Placed* placed_by(int32_t vehicle, int32_t component) {
     return nullptr;
 }
 double fuel_left(const Placed& p) { auto it = T.world.fuel.find(p.key); return it == T.world.fuel.end() ? 0 : it->second; }
+L::Power need_of(const Placed& p) { return L::power_need(*p.def, p.furn); }
+// A generator with fuel within 25 m: the 0.1.4 rule, kept for when the electric read fails (mode=radius).
+bool radius_powered(const Placed& p) {
+    for (const auto& g : T.placed)
+        if (g.def->kind == L::PartKind::Generator && fuel_left(g) > 0 && dist2(g.at, p.at) < L::kPowerRange * L::kPowerRange) return true;
+    return false;
+}
+const PowerInfo* power_of(const Placed& p) { auto it = T.power.find(p.key); return it == T.power.end() ? nullptr : &it->second; }
 bool powered(const Placed& bench) {
-    L::Power need = L::kBenchPower[int(bench.def->bench)];
+    L::Power need = need_of(bench);
     if (need == L::Power::None) return true;
     if (need == L::Power::Fuel) return fuel_left(bench) > 0;
-    for (const auto& g : T.placed)
-        if (g.def->kind == L::PartKind::Generator && fuel_left(g) > 0 && dist2(g.at, bench.at) < L::kPowerRange * L::kPowerRange) return true;
-    return false;
+    if (!T.cable_mode) return radius_powered(bench);
+    const PowerInfo* pi = power_of(bench);
+    return pi && pi->state == L::PowerState::Connected;
+}
+// The power row of a part's menu (APOC_POWER): connected / no cable / no generator running, and the watts.
+std::pair<std::string, std::string> power_row(const Placed& p) {
+    if (!T.cable_mode) {
+        bool on = radius_powered(p);
+        return {on ? "Power: connected" : "Power: no generator running", on ? "A running generator is within 25 m (cable read off: see the log)." : "Needs a running generator within 25 m (cable read off: see the log)."};
+    }
+    const PowerInfo* pi = power_of(p);
+    if (!pi) return L::power_text(L::PowerState::NoCable, L::Network{}, L::part_watts(*p.def), p.furn != nullptr);
+    return L::power_text(pi->state, pi->net, pi->watts, pi->plug);
+}
+// What a player sees a thing called: a town piece by its own name, with the part it works as.
+std::string shown(const Placed& p) {
+    if (!p.furn) return p.def->name;
+    auto it = T.names.find(p.furn->id);
+    std::string own = it == T.names.end() || it->second.empty() ? std::string(p.furn->id) : it->second;
+    return own + " (" + (p.def->kind == L::PartKind::Bench ? L::kBenchNames[int(p.def->bench)] : p.def->name) + ")";
 }
 // The benches this player stands at (the Hand is always there). Powered ones only, unless `any`.
 std::vector<const Placed*> benches_near(const Vec3& at, bool any) {
@@ -989,8 +1211,8 @@ const Placed* target_of(uint8_t* peer, double yaw) {
     std::vector<L::Target> t;
     std::vector<const Placed*> who;
     for (const auto& x : T.placed) {
-        if (x.def->kind == L::PartKind::Base || dist2(x.at, p) > 6 * 6) continue;
-        t.push_back({x.at.x, flat ? eye[1] : x.at.y, x.at.z, L::part_radius(*x.def)});
+        if (x.def->kind == L::PartKind::Base || dist2(x.at, p) > 6 * 6 || (x.furn && !x.furn->use_key)) continue;
+        t.push_back({x.at.x, flat ? eye[1] : x.at.y, x.at.z, x.furn ? x.furn->radius : L::part_radius(*x.def)});
         who.push_back(&x);
     }
     int i = L::pick_target(t, eye, dir);
@@ -1012,7 +1234,7 @@ void burn_fuel(uint8_t* scene, double dt) {
         if (it == T.world.fuel.end() || it->second <= 0) continue;
         bool burns = p.def->kind == L::PartKind::Generator;
         if (!burns && L::is_bench(p.def))   // forges and stoves burn while a job runs at them
-            for (const auto& j : T.jobs) if (dist2(j.at, p.at) < 4 && L::kBenchPower[int(p.def->bench)] == L::Power::Fuel) burns = true;
+            for (const auto& j : T.jobs) if (dist2(j.at, p.at) < 4 && need_of(p) == L::Power::Fuel) burns = true;
         if (!burns) continue;
         it->second = std::max(0.0, it->second - dt);
         T.dirty = true;
@@ -1043,16 +1265,16 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
         if (const Placed* p = panel_part(peer, *menu)) s = build_panel(scene, peer, peer_id, *p);
         else { s.panel = true; s.title = "Too far away"; s.tabs.push_back({"Menu", {{"You moved away from it", "Walk back, look at it and press the use key again.", "", L::Act::None, 0, 0, false, ""}}}); }
     }
-    if (target) { s.target = target->def->name; s.ta = target->vehicle; s.tb = target->component; }
+    if (target) { s.target = shown(*target); s.ta = target->vehicle; s.tb = target->component; }
     auto t = T.toasts.find(peer_id);
     if (t != T.toasts.end() && t->second.until > seconds_now()) s.status = t->second.text;
     if (s.panel) return s;
     Vec3 at = peer_pos(peer);
     std::vector<const Placed*> near_all = benches_near(at, true);
     std::string here;
-    for (const Placed* p : near_all) here += (here.empty() ? "" : ", ") + std::string(p->def->name) + (powered(*p) ? "" : " (no power)");
+    for (const Placed* p : near_all) here += (here.empty() ? "" : ", ") + shown(*p) + (powered(*p) ? "" : " (no power)");
     for (const auto& p : T.placed)
-        if (!L::is_bench(p.def) && dist2(p.at, at) < 5 * 5) here += (here.empty() ? "" : ", ") + std::string(p.def->name);
+        if (!L::is_bench(p.def) && !p.furn && dist2(p.at, at) < 5 * 5) here += (here.empty() ? "" : ", ") + std::string(p.def->name);
     s.title = here.empty() ? "Workshop (by hand)" : "Workshop: " + here;
     s.any = !here.empty();
     if (!open) return s;
@@ -1114,7 +1336,7 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
     // Power and fuel: generators, forges and stoves near you.
     L::Tab power{"Fuel", {}};
     for (const auto& p : T.placed) {
-        bool fuels = p.def->kind == L::PartKind::Generator || (L::is_bench(p.def) && L::kBenchPower[int(p.def->bench)] == L::Power::Fuel);
+        bool fuels = p.def->kind == L::PartKind::Generator || (L::is_bench(p.def) && need_of(p) == L::Power::Fuel);
         if (!fuels || dist2(p.at, at) > 6 * 6) continue;
         std::string fuel_id;
         for (const auto& h : have) {
@@ -1126,7 +1348,7 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
                               (fuel_id.empty() ? "  (carry fuel to add it)" : "  (adds 1 " + name_of(fuel_id) + ")"), "Add fuel", L::Act::Fuel, p.vehicle, p.component,
                               !fuel_id.empty(), fuel_id});
     }
-    if (power.rows.empty()) power.rows.push_back({"No generator, forge or stove here", "Machine and electronics benches need a running generator within 25 m.", "", L::Act::None, 0, 0, false, ""});
+    if (power.rows.empty()) power.rows.push_back({"No generator, forge or stove here", "Machine shops, electronics benches, refineries and fab labs need a cable (electric port) to a running generator.", "", L::Act::None, 0, 0, false, ""});
     s.tabs.push_back(std::move(power));
 
     // Farm: planters near you.
@@ -1197,11 +1419,12 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
     (void)scene;
     L::Screen s;
     s.panel = true; s.any = true;
-    s.title = p.def->name;
+    s.title = shown(p);
     std::vector<Carried> carry = carried(peer_inventory(peer));
     std::vector<L::Have> have = haves_of(carry);
     double left = fuel_left(p);
-    L::Tab main{p.def->name, {}};
+    L::Tab main{p.furn ? std::string(L::kBenchNames[int(p.def->bench)]) : std::string(p.def->name), {}};
+    if (p.def->kind != L::PartKind::Bench) main.name = p.def->name;
     auto info = [&](const std::string& label, const std::string& detail) { main.rows.push_back({label, detail, "", L::Act::None, 0, 0, false, ""}); };
     // A fuel slot row (generators, forges, stoves): what is in it, and the first thing you carry that burns here.
     auto fuel_row = [&](bool generator) {
@@ -1218,14 +1441,14 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
     };
     if (L::is_bench(p.def)) {
         L::Bench b = p.def->bench;
-        L::Power need = L::kBenchPower[int(b)];
+        L::Power need = need_of(p);
         bool on = powered(p);
         int running = 0;
         for (const auto& j : T.jobs) if (j.bench_key == p.key || dist2(j.at, p.at) < 4) ++running;
         if (need == L::Power::Fuel) info(left > 0 ? (running ? "Burning: " + minutes(left) + " of fuel left" : "Lit, idle: " + minutes(left) + " of fuel") : std::string("Cold: no fuel"),
                                          "It burns fuel only while a job runs here.");
-        else if (need == L::Power::Electric) info(on ? "Powered" : "No power", on ? "A running generator is within 25 m." : "Needs a running generator within 25 m.");
-        else info("Ready", p.def->text);
+        else if (need == L::Power::Electric) { auto r = power_row(p); info(r.first, r.second); }
+        else info("Ready", p.furn ? std::string("A town ") + L::kBenchNames[int(b)] + ": works by hand, no power needed." : std::string(p.def->text));
         if (need == L::Power::Fuel) fuel_row(false);
         for (const auto& j : T.jobs) {
             if (j.bench_key != p.key) continue;
@@ -1281,10 +1504,18 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
              std::string(p.def->text) + " Heard from about " + std::to_string(int(L::generator_noise(p.def->fuel))) + " m.");
         fuel_row(true);
         std::string fed;
-        for (const auto& x : T.placed)
-            if (L::is_bench(x.def) && L::kBenchPower[int(x.def->bench)] == L::Power::Electric && dist2(x.at, p.at) < L::kPowerRange * L::kPowerRange)
-                fed += (fed.empty() ? "" : ", ") + std::string(x.def->name);
-        info(fed.empty() ? "Powers nothing yet" : "Powers: " + fed, "Machine Shop, Electronics, Refinery and Fab Lab within 25 m run while it has fuel.");
+        const PowerInfo* mine = power_of(p);
+        bool cabled = T.cable_mode && mine && mine->cabled;
+        for (const auto& x : T.placed) {
+            if (&x == &p || need_of(x) != L::Power::Electric) continue;
+            bool feeds = false;
+            if (!T.cable_mode) feeds = dist2(x.at, p.at) < L::kPowerRange * L::kPowerRange;
+            else if (cabled) { const PowerInfo* pi = power_of(x); feeds = pi && pi->cabled && pi->net_id == mine->net_id; }
+            if (feeds) fed += (fed.empty() ? "" : ", ") + shown(x);
+        }
+        if (!T.cable_mode) info(fed.empty() ? "Powers nothing yet" : "Powers: " + fed, "Cable read off (see the log): benches within 25 m run while it has fuel.");
+        else if (!cabled) info("Power: no cable", "Makes " + L::watts_text(L::generator_watts(p.def->fuel)) + " running. Bolt a stock electric port on it and run the electric cable to the port on a bench.");
+        else info(fed.empty() ? "Powers nothing on its cable yet" : "Powers: " + fed, "Makes " + L::watts_text(L::generator_watts(p.def->fuel)) + " running. " + L::network_text(mine->net));
         s.tabs.push_back(std::move(main));
         s.footer = "Generators burn fuel all the time they have it.";
     } else if (p.def->kind == L::PartKind::Planter) {
@@ -1311,11 +1542,11 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
         s.tabs.push_back(std::move(main));
         s.footer = "Beds dry out: water them about once a day.";
     } else {
-        info(p.def->name, p.def->text);
+        info(shown(p), p.furn && p.def->kind == L::PartKind::Rack ? std::string("A town shelf: a marker for your stockpile, like the Material Rack.") : std::string(p.def->text));
         if (p.def->kind == L::PartKind::Fridge) {
-            bool cold = false;
-            for (const auto& g : T.placed) if (g.def->kind == L::PartKind::Generator && fuel_left(g) > 0 && dist2(g.at, p.at) < L::kPowerRange * L::kPowerRange) cold = true;
-            info(cold ? "Cold" : "Warm", cold ? "A running generator is within 25 m." : "No running generator within 25 m.");
+            bool cold = powered(p);
+            auto r = power_row(p);
+            info(cold ? "Cold" : "Warm", r.first + ". " + r.second);
         }
         s.tabs.push_back(std::move(main));
         s.footer = "AnyApocalypse " + std::string(L::kVersion);
@@ -2713,6 +2944,13 @@ void install() {
             log(sv == 1 && cv == 1 ? 0 : 1, "APOC_HOOK tree_hide=%d (server=%d client=%d; 0 no route, 2 not writable, 3 wrong function)", sv == 1 && cv == 1 ? 1 : 0, sv, cv);
         }
         log(0, "APOC_HOOK bench_menus=1 (use_key=%u controls=%d look=%s)", use_key(), controls ? 1 : 0, view_transform ? "view" : "facing");
+        {
+            int ported = 0;
+            for (const auto& p : L::kParts) if (L::port_types(p) & L::kPortElectric) ++ported;
+            log(component_transform ? 0 : 1, "APOC_HOOK power_cables=%d (no hook: reads each vehicle's electric nodes once a second; %d parts take a stock electric port)",
+                component_transform ? 1 : 0, ported);
+            log(0, "APOC_HOOK furniture_benches=1 (%d stock furniture ids work as benches, racks and fridges)", L::kFurnitureCount);
+        }
         pins::client_ref = static_cast<uint8_t**>(global(bind::g_client));
         g_rate_globals[0] = static_cast<double*>(global(bind::g_infection_max_seconds));
         g_rate_globals[1] = static_cast<double*>(global(bind::g_temp_cold_max_seconds));

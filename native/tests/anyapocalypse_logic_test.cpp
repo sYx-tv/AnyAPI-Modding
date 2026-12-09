@@ -361,6 +361,69 @@ int main() {
         CHECK(std::fabs(melee_speed(*sledge, 2.0) - 1.3) < 1e-12 && melee_speed(*sledge, 0) == 0);
         CHECK(pose_of_class("melee_axe") == Pose::TwoHandedChop && pose_of_class("melee_knife") == Pose::OneHanded);
     }
+    {   // APOC_POWER: which parts take a stock electric port, the network sums, the menu row
+        const PartDef& shop = *part_def("apoc_bench_machine_shop");
+        const PartDef& wb = *part_def("apoc_bench_workbench");
+        CHECK(port_types(shop) == 3 && port_types(wb) == 2 && port_types(*part_def("apoc_gen_wood")) == 3 && port_types(*part_def("apoc_fridge")) == 3);
+        CHECK(port_types(*part_def("apoc_wall_wood")) == 2 && port_types(*part_def("apoc_bench_forge")) == 2);
+        for (const auto& p : kParts) if (p.kind == PartKind::Generator) CHECK(takes_power_cable(p));
+        for (const auto& p : kParts) if (power_need(p, nullptr) == Power::Electric) { CHECK(takes_power_cable(p)); CHECK(part_watts(p) > 0); }
+        CHECK(part_entry(shop, "m").find("\"mateable_port_types\": 3,") != std::string::npos);
+        CHECK(part_entry(wb, "m").find("\"mateable_port_types\": 2,") != std::string::npos);
+        CHECK(generator_watts(Fuel::Wood) > 0 && generator_watts(Fuel::Coal) > generator_watts(Fuel::Wood) && generator_watts(Fuel::Diesel) > generator_watts(Fuel::Coal));
+        CHECK(generator_watts(Fuel::None) == 0);
+        Network n; n.supply = 2500; n.demand = 2000; n.stored = 0; n.capacity = 1000; n.running = 1;
+        NetTick t = tick_network(n, 1);
+        CHECK(std::fabs(t.battery_delta - 450) < 1e-9 && !t.brownout);            // 500 W spare, 90%
+        n.stored = 900;
+        CHECK(std::fabs(tick_network(n, 1).battery_delta - 100) < 1e-9);           // capped at the room left
+        n.supply = 0; n.running = 0; n.stored = 5000; n.demand = 600;
+        t = tick_network(n, 2);
+        CHECK(std::fabs(t.battery_delta + 1200) < 1e-9 && !t.brownout);            // drained, enough left
+        n.stored = 100;
+        t = tick_network(n, 1);
+        CHECK(t.brownout && std::fabs(t.battery_delta + 100) < 1e-9);
+        CHECK(tick_network(n, 0).battery_delta == 0);
+        Network g; g.supply = 2500; g.running = 1; g.generators = 1;
+        CHECK(power_state(false, g, 2000, false) == PowerState::NoCable);
+        CHECK(power_state(true, g, 2000, false) == PowerState::Connected);
+        CHECK(power_state(true, g, 4000, false) == PowerState::Short);              // a fab lab on a wood generator
+        g.demand = 2000;
+        CHECK(power_state(true, g, 2000, true) == PowerState::Connected);           // its own draw is counted once
+        CHECK(power_state(true, g, 2000, false) == PowerState::Short);              // a second machine shop
+        g.stored = 2000.0 * 60; g.capacity = 1e6;
+        CHECK(power_state(true, g, 2000, false) == PowerState::Connected);          // the battery covers a minute
+        Network off; off.generators = 1;
+        CHECK(power_state(true, off, 600, false) == PowerState::NoGenerator);
+        Network bat; bat.stored = 600.0 * 120; bat.capacity = 1e6;
+        CHECK(power_state(true, bat, 600, false) == PowerState::Connected);         // battery only
+        bat.stored = 10;
+        CHECK(power_state(true, bat, 600, false) == PowerState::NoGenerator);
+        CHECK(power_text(PowerState::NoCable, Network{}, 2000, false).first == "Power: no cable");
+        CHECK(power_text(PowerState::NoGenerator, off, 2000, false).first == "Power: no generator running");
+        auto con = power_text(PowerState::Connected, g, 2000, false);
+        CHECK(con.first == "Power: connected" && con.second.find("2.0 kW") != std::string::npos && con.second.find("kWh") != std::string::npos);
+        CHECK(watts_text(600) == "600 W" && watts_text(2500) == "2.5 kW");
+    }
+    {   // APOC_FURN: the stock furniture table
+        std::set<std::string> fid;
+        for (const auto& f : kFurniture) {
+            CHECK(fid.insert(f.id).second);
+            const PartDef* p = part_def(f.as_part);
+            CHECK(p && (p->kind == PartKind::Bench || p->kind == PartKind::Fridge || p->kind == PartKind::Rack));
+            CHECK(f.radius > 0.3 && f.radius < 3);
+            if (p && f.power == Power::Electric) CHECK(part_watts(*p) > 0);
+            CHECK(f.power != Power::Fuel);
+        }
+        const FurnitureDef* lathe = furniture("metal_lathe_a");
+        CHECK(lathe && std::string(lathe->as_part) == "apoc_bench_machine_shop" && power_need(*part_def(lathe->as_part), lathe) == Power::Electric && lathe->use_key);
+        const FurnitureDef* desk = furniture("workshop_desk_b");
+        CHECK(desk && power_need(*part_def(desk->as_part), desk) == Power::None);
+        const FurnitureDef* cook = furniture("cooker_a");
+        CHECK(cook && !cook->use_key && power_need(*part_def(cook->as_part), cook) == Power::None);   // town stoves need no fuel
+        CHECK(power_need(*part_def("apoc_bench_stove"), nullptr) == Power::Fuel && power_need(*part_def("apoc_fridge"), nullptr) == Power::Electric);
+        CHECK(furniture("fridge_a") && furniture("shelving_d") && furniture("saw_a") && furniture("lab_standing_autoclave_a") && !furniture("sofa_a") && !furniture("apoc_bench_sawmill"));
+    }
     std::printf("anyapocalypse_logic: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     {   // item looks: mesh, hidden dynamic meshes, floor box; every item has a picked design
         const double lo[3] = {-0.1, 0, -0.05}, hi[3] = {0.1, 0.2, 0.05};
