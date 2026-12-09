@@ -51,6 +51,8 @@
 #include "anyapocalypse_water.h"
 #include "anyapocalypse_water_mesh.h"
 #include "anyapocalypse_water_bindings.h"
+#include "anyapocalypse_threat.h"
+#include "anyapocalypse_threat_bindings.h"
 #include "steam_messages.h"
 #include "route_cell.h"
 #include "vehicle_reads.h"
@@ -702,7 +704,7 @@ struct PowerInfo { bool cabled = false; bool plug = false; L::Network net; L::Po
 struct Job { int id; int32_t peer_id; int recipe; double done_at; Vec3 at; double yaw; std::string bench_key; };   // bench_key: output slots it fills
 struct PropDoom { int32_t id; Vec3 at; double destroy_at; std::string salvage_key; bool damaged; Vec3 push; };   // a stripped prop on its way out
 struct Toast { std::string text; double until = 0; };
-struct EngineSeen { std::string key, name; Vec3 at; double seen; };
+struct EngineSeen { std::string key, name; Vec3 at; double seen; bool running = false; double load = 0; };   // running, load: APOC_NOISE
 // APOC_WEAR: how one stock definition wears: its kind, tech tier, and where its speed is read (a direct f64 rev/s
 // field, or torque node 0 of its m_torque_data array), with the speed that counts as full load.
 struct WearDef { L::WearKind kind = L::WearKind::None; int tier = 0; ptrdiff_t rps = 0, torque = 0, temperature = 0; double full_rps = 100; };
@@ -735,7 +737,7 @@ struct Host {
     std::vector<Job> jobs;
     int next_job = 1;
     std::map<int32_t, Toast> toasts;                                       // peer id (-1 host) -> message
-    double last_second = 0, last_save = 0, last_noise = 0;
+    double last_second = 0, last_save = 0;
     double last_day_now = -1;
     bool dirty = false;
     uint64_t rolls = 0;
@@ -1114,24 +1116,7 @@ const uint8_t* zombie_kind(uint8_t* scene, uint64_t r) {
     }
     return T.zombie_basic;
 }
-// Noise pulls zombies: spawns `count` walking toward `at` from 25-45 m away (create_zombie_investigate).
-void noise_spawn(uint8_t* scene, const Vec3& at, int count, const char* why) {
-    if (!create_zombie_investigate && !create_zombie) return;
-    int made = 0;
-    for (int i = 0; i < count; ++i) {
-        uint64_t r = roll();
-        const uint8_t* def = zombie_kind(scene, r);
-        if (!def) break;
-        double a = L::unit(L::mix(r ^ 3)) * 6.2831853, d = 25 + 20 * L::unit(L::mix(r ^ 5));
-        Mat34 m{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {at.x + d * std::sin(a), at.y + 1.0, at.z + d * std::cos(a)}};
-        uint8_t* z = nullptr;
-        if (create_zombie_investigate) create_zombie_investigate(&z, scene + off::server_actors, scene, def, &m, &at);
-        else create_zombie(&z, scene + off::server_actors, scene, def, &m);
-        if (z) ++made;
-    }
-    static int logs = 20;
-    if (logs-- > 0) log(0, "APOC_NOISE why=%s spawned=%d/%d at=(%.0f, %.0f)", why, made, count, at.x, at.z);
-}
+void noise_spawn(uint8_t* scene, const Vec3& at, int count, const char* why);   // anyapocalypse_threat.inc
 
 // ------------------------------------------------------------------ the world scan (once a second)
 std::string key_of(int32_t vehicle, int32_t component) { return "v" + std::to_string(vehicle) + "/c" + std::to_string(component); }
@@ -1590,6 +1575,7 @@ void scan_world(uint8_t* scene, double dt) {
                 double temp = wd.temperature && anymaker::readable(c + wd.temperature, 8) ? rd<double>(c, wd.temperature) : 20;
                 if (std::isfinite(temp)) heat = std::max(0.0, std::min(1.0, (temp - 100.0) / 30.0));
                 if (frac > 0.95) heat = std::min(1.0, heat + 0.5);   // on the limiter
+                engines.back().running = true; engines.back().load = load;   // APOC_NOISE: this engine (pushed above)
             }
             L::wear_tick(rec, dt * L::wear_rate(wd.kind), load, heat);
             T.dirty = true;
@@ -1751,12 +1737,7 @@ void burn_fuel(uint8_t* scene, double dt) {
             for (const auto& j : T.jobs) if (dist2(j.at, p.at) < 4 && need_of(p) == L::Power::Fuel) burns = true;
         if (!burns) continue;
         it->second = std::max(0.0, it->second - dt);
-        T.dirty = true;
-        if (p.def->kind == L::PartKind::Generator && now - T.last_noise > 20) {
-            T.last_noise = now;
-            // A running generator is heard: about one walker every few minutes (more for wood, less for diesel).
-            if (L::unit(roll()) < L::generator_noise(p.def->fuel) / 400.0) noise_spawn(scene, p.at, 1, "generator");
-        }
+        T.dirty = true;   // a running generator's noise: threatglue::steady_noise (APOC_NOISE)
     }
 }
 
@@ -1764,6 +1745,8 @@ void burn_fuel(uint8_t* scene, double dt) {
 #include "anyapocalypse_steam.inc"
 // ------------------------------------------------------------------ water (rain catcher, well, town water points)
 #include "anyapocalypse_water.inc"
+// ------------------------------------------------------------------ threats: noise, hordes, raiders (APOC_NOISE, APOC_HORDE, APOC_RAID)
+#include "anyapocalypse_threat.inc"
 
 // ------------------------------------------------------------------ the Workshop screen (built for one player)
 std::string inputs_text(const L::Recipe& r, const std::vector<L::Have>& have) {
@@ -2125,6 +2108,7 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
         s.footer = "Beds dry out: water them about once a day.";
     } else {
         info(shown(p), p.furn && p.def->kind == L::PartKind::Rack ? std::string("A town shelf: a marker for your stockpile, like the Material Rack.") : std::string(p.def->text));
+        if (p.def->kind == L::PartKind::Beacon) { auto r = threatglue::beacon_rows(p); info(r.first, r.second); }
         if (p.def->kind == L::PartKind::Fridge) {
             bool cold = powered(p);
             auto r = power_row(p);
@@ -2639,6 +2623,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
         if (t.felled_day > 0 && today < t.felled_day + L::kTreeRegrowDays) { toast(peer_id, "This tree is cut down (it grows back in a few days)."); return; }
         if (t.felled_day > 0) { t.chops = 0; t.felled_day = 0; }
         L::TreeYield y = L::tree_size(key);
+        if (tool == L::Tool::Chainsaw) threatglue::noise_of_tool(scene, tool, at, anyapocalypse::threat::kChainsawNoise);
         t.chops += power;
         T.dirty = true;
         if (t.chops >= y.chops) {
@@ -2668,6 +2653,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
     if (group & kGroupTerrain) {
         L::Deposit d = L::deposit_at(T.seed, at.x, at.z);
         auto got = L::mine_swing(tool, d, roll());
+        if (tool == L::Tool::Sledge) threatglue::noise_of_tool(scene, tool, at, anyapocalypse::threat::kSledgeNoise);
         for (const auto& st : got) give(scene, st.id, st.count, drop);
         if (d.quarry && d.ore != L::Ore::None) {
             std::string q = std::to_string(d.cell_x) + "," + std::to_string(d.cell_z);
@@ -2704,7 +2690,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
         used += s.cost;
         T.dirty = true;
         for (const auto& st : s.got) give(scene, st.id, st.count, drop);
-        if (s.noise > 0 && L::unit(roll()) < s.noise / 300.0) noise_spawn(scene, at, s.noise > 30 ? 2 : 1, "salvage");
+        threatglue::noise_of_tool(scene, tool, at, s.noise);   // heats a base, or wild noise
         if (used >= budget && hit_prop) {
             T.doomed.push_back({prop_id, at, seconds_now() + 1.5, pkey, false, {ray.normal[0], ray.normal[1], ray.normal[2]}});
             toast(peer_id, "That's the last of it: it breaks apart.");
@@ -2758,7 +2744,7 @@ void gather(uint8_t* self, uint8_t* scene, uint8_t* actor) {
                 toast(peer_id, "Pulled a " + name_of(pid) + " loose (well used).");
             }
         }
-        if (s.noise > 0 && L::unit(roll()) < s.noise / 300.0) noise_spawn(scene, at, s.noise > 30 ? 2 : 1, "salvage");
+        threatglue::noise_of_tool(scene, tool, at, s.noise);   // heats a base, or wild noise
         if (used >= budget) toast(peer_id, "That's the last of it: this wreck is stripped.");
     }
 }
@@ -3031,6 +3017,7 @@ void host_tick(uint8_t* scene) {
         T.last_day_now = day_now;
         scan_world(scene, dt);
         burn_fuel(scene, dt);
+        threatglue::second(scene, dt);   // noise heat per base, hordes, raiders
         finish_jobs(scene);
         if (T.dirty && now - T.last_save > 30) { T.last_save = now; save_world(); }
     }
@@ -3288,6 +3275,7 @@ void update(bool live, bool have_pos, double x, double z) {
         if (p && p->struct_size == sizeof(*p) && p->version == 1 && p->set && p->remove) { api = p; log(0, "APOC_MAP pins=1"); }
     }
     if (!api) return;
+    threatglue::apply_pins(api);   // hordes and raiders (host)
     if (!live) { if (!shown.empty()) { clear(); seed = 0; } return; }
     (void)have_pos; (void)x; (void)z;
     int32_t s = local_seed();
@@ -3853,6 +3841,7 @@ void remove() {
 
 // ================================================================== install (background thread)
 void remove_hooks() {
+    threatglue::remove();
     steamglue::remove();
     melee::remove();
     pose::remove();
@@ -3969,6 +3958,7 @@ void install() {
         wearglue::install();    // APOC_WEAR: worn engines, gearboxes and alternators scale their own outputs (host)
         steamglue::install();   // modular steam: contents and shaft functions, the impeller tick (host)
         waterglue::install();   // water: the weather read, on the steam glue's content and shaft functions (host)
+        threatglue::install();  // raiders, spawn checks, gunshot noise (host; each logged APOC_HOOK threat_*)
         {   // Stripped props break and go (needs gathering's raycast); damage first is optional.
             auto d = (destroy_prop_t)f(bind::destroy_prop);
             auto g = (prop_damage_t)f(bind::prop_damage);

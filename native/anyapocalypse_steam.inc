@@ -47,7 +47,7 @@ struct Readout {
     double water_l = 0, water_cap = 0, steam_p = 1, steam_cap = 0, heat_in_w = 0, steam_lps = 0;  // boiler
     double rps = 0, power_w = 0, p_in = 1, p_out = 1, steam_use_lps = 0;                          // engine
     double mc_throttle = -1, mc_governor = -1;                                                    // engine: from its data inputs
-    bool linked = false, dry = false, glowing = false, venting = false, shaft = false;
+    bool linked = false, dry = false, glowing = false, venting = false, shaft = false, lit = false;
     double seen = 0, warned = 0, vent_logged = 0, last_water = -1;
 };
 std::map<std::string, Readout> readouts;
@@ -214,10 +214,7 @@ void tick(uint8_t* scene) {
         }
         r.linked = !touch.empty();
         for (const Live* b : touch) heat[b->p->key] += o.heat_w * S::kTransfer / double(touch.size());
-        if (o.lit && now - T.last_noise > 20) {
-            T.last_noise = now;
-            if (L::unit(roll()) < S::kFireboxNoise / 400.0) noise_spawn(scene, f.p->at, 1, "firebox");
-        }
+        r.lit = o.lit;   // a lit firebox is heard (threatglue::steady_noise, APOC_NOISE)
         T.dirty = true;
     }
     // Boilers: boil, vent, burn out if run dry.

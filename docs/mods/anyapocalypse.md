@@ -34,6 +34,19 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
   repairs need a Workbench or Machine Shop, cost materials scaled to the wear, and lower the top each time. Host
   only (co-op: the host's wear applies to everyone's vehicles).
 - **Zombies**: Armoured, Screamer, Crawler, Bloater, Brute (clones of stock kinds).
+- **Noise and base attacks** (APOC_NOISE, APOC_HORDE; `native/anyapocalypse_threat.h`, untested in game): no timer
+  and no day scaling. Generators, lit fireboxes, steam engines, running vehicle engines (by revs), jobs at powered or
+  fuelled benches, chainsaw, sledge and salvage tool hits and gunshots are heard. Within 120 m of a Base Beacon the
+  noise heats that base; heat fades (half-life 8 min). At 150 heat a few wanderers come for the noise (4 min
+  cooldown); at 400 a horde of 6-14 (by heat) appears 80-150 m out, out of sight, on land, and walks to the loudest
+  noise, with a warning ("You hear groaning from the north...") and an AnyMap pin on the host (20 min cooldown, uses
+  up 300 heat). A wood generator alone brings wanderers in a few minutes and a horde in about 18; a diesel one never
+  a horde on its own. Noise away from any beacon can still pull a walker or two. The beacon's E menu shows its noise.
+  Zombie AI has no vehicle attack, so they don't break walls (they come for you).
+- **Raiders** (APOC_RAID, untested in game): the game's hostile survivors (team 2, its own outfits and loot, never the
+  military tiers). Rare roaming groups of 2-4 near players out of base (more likely in town), and raids on bases
+  worth it (benches 3, machines 2, other pieces 1; 12 or more), announced 25 s ahead with a direction and a pin.
+  At most 8 alive; raids at most every 90 min per base. They keep their gear when they fall.
 - **Bunkers**: extra bunker-only materials and blueprints per room, about 1 in 15 rooms a vault.
 - **Quarry pins**: with AnyMap installed, every quarry within 2 km shows as a red pin on the map (worked out from
   the world seed on each PC, so joiners see them too).
@@ -62,4 +75,4 @@ rooms, encumbrance, vehicle drills.
 
 ## Checks
 
-`native/tools/anyapocalypse_check_all.sh` runs the logic tests, the balance check and the cloud cross-compile.
+`native/tools/anyapocalypse_check_all.sh` runs the logic, steam, water and threat tests, the balance check and the cloud cross-compile.
