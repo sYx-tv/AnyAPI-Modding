@@ -6,7 +6,7 @@
 int main(int argc, char** argv) {
     const char* out = argc > 1 ? argv[1] : ".";
     for (const auto& p : anyapocalypse::logic::kParts) {
-        if (p.kind == anyapocalypse::logic::PartKind::Base) continue;
+        if (p.kind == anyapocalypse::logic::PartKind::Base || int(p.kind) >= int(anyapocalypse::logic::PartKind::Firebox)) continue;   // steam: tools/anyapocalypse_steam_preview.cpp
         for (int v = 0; v < 2; ++v) {
             anylaser::MeshBuilder mb;
             const double c = 1.0 / 12;

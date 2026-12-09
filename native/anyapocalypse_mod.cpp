@@ -41,6 +41,9 @@
 #include "anylaser_mesh.h"
 #include "anyapocalypse_item_mesh.h"
 #include "anyapocalypse_bench_mesh.h"
+#include "anyapocalypse_steam.h"
+#include "anyapocalypse_steam_mesh.h"
+#include "anyapocalypse_steam_bindings.h"
 #include "steam_messages.h"
 #include "route_cell.h"
 #include "vehicle_reads.h"
@@ -57,6 +60,7 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -389,15 +393,27 @@ std::string write_part_mesh(const std::filesystem::path& game, const L::PartDef&
     return "meshes/components/" + name + ".mesh";
 }
 
+// A steam part's look (anyapocalypse_steam_mesh.h), on the same stock header.
+std::string write_steam_mesh(const std::filesystem::path& game, const L::PartDef& p, const std::vector<uint8_t>& stock) {
+    anylaser::MeshBuilder b;
+    if (!anyapocalypse::looks::build_steam_picked(b, p.id, p.cells, L::cell_metres())) return write_part_mesh(game, p, stock);
+    std::string name = std::string(p.id) + "_look";
+    std::vector<uint8_t> mesh = anylaser::encode_mesh(stock, b, name.c_str());
+    std::filesystem::path file = game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh");
+    if (mesh.empty() || !write_text(file, std::string(mesh.begin(), mesh.end()))) return write_part_mesh(game, p, stock);
+    return "meshes/components/" + name + ".mesh";
+}
+
 bool write_parts(const std::filesystem::path& game) {
     std::string s = read_text(game / L"rom" / L"meshes" / L"components" / L"compass_sensor_a.mesh");
     std::vector<uint8_t> stock(s.begin(), s.end());
     std::string out = "{\n  \"definitions\": [\n";
     int looks = 0;
     for (int i = 0; i < L::kPartCount; ++i) {
-        std::string mesh = write_part_mesh(game, L::kParts[i], stock);
+        const L::PartDef& p = L::kParts[i];
+        std::string mesh = steam::is_steam(p.kind) ? write_steam_mesh(game, p, stock) : write_part_mesh(game, p, stock);
         if (mesh.find("compass_sensor_a") == std::string::npos) ++looks;
-        out += L::part_entry(L::kParts[i], mesh) + (i + 1 < L::kPartCount ? ",\n" : "\n");
+        out += (steam::is_steam(p.kind) ? steam::steam_entry(p, mesh) : L::part_entry(p, mesh)) + (i + 1 < L::kPartCount ? ",\n" : "\n");
     }
     out += "  ]\n}\n";
     std::filesystem::path file = g_data_dir / L"apoc_parts.json";
@@ -1246,6 +1262,9 @@ void burn_fuel(uint8_t* scene, double dt) {
     }
 }
 
+// ------------------------------------------------------------------ modular steam (firebox, boiler, engine)
+#include "anyapocalypse_steam.inc"
+
 // ------------------------------------------------------------------ the Workshop screen (built for one player)
 std::string inputs_text(const L::Recipe& r, const std::vector<L::Have>& have) {
     std::string s;
@@ -1422,6 +1441,7 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
     s.title = shown(p);
     std::vector<Carried> carry = carried(peer_inventory(peer));
     std::vector<L::Have> have = haves_of(carry);
+    if (steam::is_steam(p.def->kind)) return steamglue::panel(p, have);
     double left = fuel_left(p);
     L::Tab main{p.furn ? std::string(L::kBenchNames[int(p.def->bench)]) : std::string(p.def->name), {}};
     if (p.def->kind != L::PartKind::Bench) main.name = p.def->name;
@@ -1642,6 +1662,7 @@ void fuel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
     (void)scene;
     const Placed* p = placed_by(q.a, q.b);
     if (!p || dist2(p->at, peer_pos(peer)) > 6.5 * 6.5) return;
+    if (steamglue::add_fuel(peer, peer_id, *p)) return;
     uint8_t* inventory = peer_inventory(peer);
     std::vector<Carried> carry = carried(inventory);
     for (const auto& c : carry) {
@@ -1807,6 +1828,7 @@ void run_request(uint8_t* scene, int32_t peer_id, const L::Request& q) {
         case L::Act::Cancel: cancel(peer_id, q); break;
         case L::Act::PutIn: put_in(scene, peer, peer_id, q); break;
         case L::Act::TakeOut: take_out(scene, peer, peer_id, q); break;
+        case L::Act::Steam: if (const Placed* p = panel_part(peer, q); p && steam::is_steam(p->def->kind)) steamglue::setting(peer, peer_id, *p, q); break;
         default: break;
     }
 }
@@ -2261,6 +2283,7 @@ void host_tick(uint8_t* scene) {
         g_felled.swap(spots);
         g_felled_known = true;
     }
+    steamglue::tick(scene);   // every tick: the steam parts' contents and crankshafts
     doom_props(scene);
     static double built = 0;
     if (now - built >= (g_host_open ? 0.25 : 0.3)) {
@@ -2832,6 +2855,7 @@ void remove() {
 
 // ================================================================== install (background thread)
 void remove_hooks() {
+    steamglue::remove();
     melee::remove();
     h_veg_client.remove((void*)&hk_veg_client);
     h_veg_server.remove((void*)&hk_veg_server);
@@ -2924,6 +2948,7 @@ void install() {
             log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
         }
         melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
+        steamglue::install();   // modular steam: contents and shaft functions, the impeller tick (host)
         {   // Stripped props break and go (needs gathering's raycast); damage first is optional.
             auto d = (destroy_prop_t)f(bind::destroy_prop);
             auto g = (prop_damage_t)f(bind::prop_damage);

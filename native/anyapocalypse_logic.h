@@ -224,7 +224,7 @@ inline constexpr Power kBenchPower[kBenchCount] = {Power::None, Power::None, Pow
 inline constexpr double kPowerRange = 25.0;   // metres from a running generator (Nate picked tiered fuel + radius)
 inline constexpr double kBenchRange = 4.0;    // metres: how close you stand to use a bench
 
-enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack };
+enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack, Firebox, Boiler, SteamEngine };   // the last three: steam (anyapocalypse_steam.h)
 enum class Fuel { None, Wood, Coal, Diesel };
 struct PartDef {
     const char* id; const char* name; const char* text; PartKind kind; Bench bench; Fuel fuel;
@@ -258,6 +258,10 @@ inline constexpr PartDef kParts[] = {
     {"apoc_floor_wood", "Wooden Floor", "2 m floor or roof panel.", PartKind::Base, Bench::Hand, Fuel::None, {24, 2, 24}, {140, 100, 65}, 0, 0.0, 0},
     {"apoc_floor_concrete", "Concrete Floor", "2 m floor or roof slab.", PartKind::Base, Bench::Hand, Fuel::None, {24, 3, 24}, {165, 165, 160}, 3, 0.0, 3},
     {"apoc_spikes", "Spike Barricade", "Slows and hurts what runs into it.", PartKind::Base, Bench::Hand, Fuel::None, {24, 12, 8}, {90, 70, 50}, 0, 0.0, 0},
+    // Modular steam power (anyapocalypse_steam.h): stock-class parts the game's gas, liquid and torque systems run.
+    {"apoc_steam_firebox", "Firebox", "Burns wood, charcoal or coal you load (look at it and press E). Pipe air into its intake and lead its flue to a vent. Heats a boiler it touches.", PartKind::Firebox, Bench::Hand, Fuel::None, {9, 10, 9}, {60, 58, 56}, 1, 0.006, 0},
+    {"apoc_steam_boiler", "Boiler", "Turns water piped in through a liquid port into steam, with heat from a firebox it touches. Steam leaves by a gas port. Keep it fed: a dry boiler burns out.", PartKind::Boiler, Bench::Hand, Fuel::None, {24, 14, 12}, {90, 96, 100}, 2, 0.004, 0},
+    {"apoc_steam_engine", "Steam Engine", "Steam in on top of the steam chest, exhaust out of the side to a vent; drives its crankshaft torque face (belt it to an alternator, gearbox or wheels).", PartKind::SteamEngine, Bench::Hand, Fuel::None, {24, 12, 12}, {50, 70, 60}, 2, 0.004, 0},
 };
 inline constexpr int kPartCount = int(sizeof(kParts) / sizeof(kParts[0]));
 inline const PartDef* part_def(const std::string& id) {
@@ -511,6 +515,10 @@ inline constexpr RecipeRow kRecipes[] = {
     {"apoc_clean_water", 2, Bench::Stove, 10, false, 0, "water:1"},
     // fab lab
     {"apoc_bench_fab_lab", 1, Bench::MachineShop, 120, true, 4, "apoc_military_alloy:6,apoc_circuit_core:4,apoc_power_cell:2,apoc_steel:20"},
+    // steam (anyapocalypse_steam.h): cast at the Forge, the engine machined; steel stands in for rivets and stays
+    {"apoc_steam_firebox", 1, Bench::Forge, 40, false, 1, "apoc_steel:8,apoc_scrap_metal:8,apoc_stone:6"},
+    {"apoc_steam_boiler", 1, Bench::Forge, 60, false, 2, "apoc_steel:22,apoc_copper:6,apoc_glass:1"},
+    {"apoc_steam_engine", 1, Bench::MachineShop, 90, false, 2, "apoc_steel:18,apoc_copper:6,apoc_lubricant:2,apoc_rubber:2"},
 };
 inline constexpr int kRecipeRowCount = int(sizeof(kRecipes) / sizeof(kRecipes[0]));
 
@@ -1174,6 +1182,17 @@ struct TreeState { uint64_t key; int chops; int64_t felled_day; double x = 0, z 
 // The input and output slots of one bench (the mod's own slots, backed by the world file, not game items).
 inline constexpr int kBenchSlots = 4;
 struct BenchStore { std::vector<Stack> in, out; };
+// One steam part's own state (anyapocalypse_steam.h): what the game's contents don't hold.
+struct SteamState {
+    double fuel_mj = 0;        // firebox: fuel loaded, in MJ
+    double damper = 1;         // firebox: air damper 0..1
+    double fire = 0;           // firebox: how well the fire is going 0..1
+    double throttle = 0.5;     // engine: regulator 0..1
+    double governor = 0;       // engine: governed speed in rev/s, 0 = off
+    double water_c = 20;       // boiler: water temperature
+    double metal_c = 20;       // boiler: crown sheet temperature (dry firing)
+    int burnt = 0;             // boiler: burnt out by dry firing, needs a repair
+};
 struct WorldState {
     int version = 1;
     bool overhaul = true;            // false = vanilla loot (Nate: a toggle so servers can pick)
@@ -1185,6 +1204,7 @@ struct WorldState {
     std::map<std::string, double> fuel;         // generator/forge/stove key -> seconds of fuel left
     std::set<std::string> quarries_guarded;     // quarry cells already spawned
     std::map<std::string, BenchStore> stores;   // bench key -> its slots
+    std::map<std::string, SteamState> steam;    // steam part key -> its state
     int64_t day = 0;
 };
 
@@ -1213,6 +1233,11 @@ inline std::string save_text(const WorldState& w) {
     }
     for (const auto& [k, s] : w.fuel) { char b[64]; std::snprintf(b, sizeof b, " %.2f", s); o << "fuel " << k << b << "\n"; }
     for (const auto& q : w.quarries_guarded) o << "quarry " << q << "\n";
+    for (const auto& [k, x] : w.steam) {
+        char b[200];
+        std::snprintf(b, sizeof b, " %.3f %.3f %.3f %.3f %.2f %.2f %.2f %d", x.fuel_mj, x.damper, x.fire, x.throttle, x.governor, x.water_c, x.metal_c, x.burnt);
+        o << "steam " << k << b << "\n";
+    }
     for (const auto& [k, st] : w.stores) {
         if (st.in.empty() && st.out.empty()) continue;
         o << "store " << k << " " << (st.in.empty() ? "-" : stacks_text(st.in)) << " " << (st.out.empty() ? "-" : stacks_text(st.out)) << "\n";
@@ -1242,6 +1267,10 @@ inline WorldState load_text(const std::string& text) {
         else if (key == "wear") { std::string k; Wear x; int q = 2; l >> k >> q >> x.condition >> x.top >> x.repairs >> x.hours; x.quality = Quality(std::max(0, std::min(4, q))); if (l) w.wear[k] = x; }
         else if (key == "plot") { std::string k, c; Plot p; int dead = 0; l >> k >> c >> p.planted_day >> p.water >> p.grown >> dead; p.crop = c == "-" ? "" : c; p.dead = dead != 0; if (l) w.plots[k] = p; }
         else if (key == "fuel") { std::string k; double s = 0; l >> k >> s; if (!k.empty()) w.fuel[k] = s; }
+        else if (key == "steam") {
+            std::string k; SteamState x; l >> k >> x.fuel_mj >> x.damper >> x.fire >> x.throttle >> x.governor >> x.water_c >> x.metal_c >> x.burnt;
+            if (!k.empty() && l) w.steam[k] = x;
+        }
         else if (key == "quarry") { std::string q; l >> q; if (!q.empty()) w.quarries_guarded.insert(q); }
         else if (key == "store") {
             std::string k, in, out; l >> k >> in >> out;
@@ -1389,7 +1418,8 @@ inline std::vector<Spot> nearest_spots(std::vector<Spot> v, double x, double z, 
 // and rows; a joiner gets it over the mod's own message line (steam_messages.h) and sends back which row he
 // pressed. One format for both, so the host's screen and a joiner's are the same code.
 // PutIn: a = carried item id into the open bench's input slots; TakeOut: a = slot, b = 0 input / 1 output.
-enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Last = TakeOut };
+// Steam: the open steam part's setting a (anyapocalypse_steam.h Setting) to b (percent, or rev/s for the governor).
+enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Steam, Last = Steam };
 struct Row { std::string label, detail, button; Act act = Act::None; int a = 0, b = 0; bool enabled = true; std::string id; };
 struct Tab { std::string name; std::vector<Row> rows; };
 struct Screen {
