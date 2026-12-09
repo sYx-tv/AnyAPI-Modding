@@ -115,7 +115,22 @@ int main() {
                 else if (s.get("type").text == "port") { ++ports; tap |= at(W::kCatcherTap); spout |= at(W::kWellSpout); }
                 else ++mounts;
             }
-            CHECK(torque == (well ? 1 : 0) && ports > 10 && mounts == p.cells[0] * p.cells[2]);
+            auto faces = W::water_faces(p);
+            int want_ports = 0;
+            for (const auto& f : faces) if (!f.node && f.port != L::Port::Torque) ++want_ports;
+            CHECK(torque == (well ? 1 : 0) && ports == want_ports && mounts == p.cells[0] * p.cells[2]);
+            CHECK(int(v.get("mateable_port_types").number) == L::mate_bits(faces));
+            // APOC_PORTS: every input and output has its face, on the boundary, on the shipped look's fitting.
+            anylaser::MeshBuilder shipped;
+            CHECK(looks::build_water_picked(shipped, p.id, p.cells, 1.0 / 12));
+            int liquid = 0, data = 0;
+            for (const auto& f : faces) {
+                CHECK(L::face_on_part(f, p.cells) && !f.node);
+                CHECK(looks::look_touches_face(shipped, f, 1.0 / 12, -1.0 / 24, 0.004));
+                liquid += f.port == L::Port::Liquid; data += f.port == L::Port::Data;
+            }
+            CHECK(liquid == (well ? 2 : 1) && data == 1);
+            CHECK(faces[0].port == L::Port::Liquid && faces[0].a == 1 && faces[0].b == 1);   // the stock port sits exactly on the tap / spout
             CHECK(well ? (spout && shaft) : tap);
             CHECK(v.get("inspection_geometry").array.size() == 2u && v.get("logic_nodes").array.empty());
             CHECK((int(v.get("mateable_port_types").number) & 4) != 0);   // liquid ports bolt on

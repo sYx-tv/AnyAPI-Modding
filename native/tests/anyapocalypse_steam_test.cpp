@@ -197,7 +197,32 @@ int main() {
                     CHECK(c >= 0 && c < p.cells[i]);
                 }
             }
-            CHECK(torque == (cls == "gas_pump_centrifugal" ? 1 : 0) && ports > 10 && mounts == p.cells[0] * p.cells[2]);
+            int want_ports = 0;
+            for (const auto& f : S::steam_faces(p)) if (!f.node && f.port != L::Port::Torque) ++want_ports;
+            CHECK(torque == (cls == "gas_pump_centrifugal" ? 1 : 0) && ports == want_ports && mounts == p.cells[0] * p.cells[2]);
+            CHECK(int(v.get("mateable_port_types").number) == L::mate_bits(S::steam_faces(p)));
+            // APOC_PORTS: every input and output has its face, on the boundary, on the shipped look's fitting.
+            auto faces = S::steam_faces(p);
+            auto has = [&](L::Port port, bool node, int dir) { for (const auto& f : faces) if (f.port == port && f.node == node && (dir < 0 || f.dir == dir)) return true; return false; };
+            anylaser::MeshBuilder shipped;
+            CHECK(looks::build_steam_picked(shipped, p.id, p.cells, 1.0 / 12));
+            for (const auto& f : faces) {
+                CHECK(L::face_on_part(f, p.cells));
+                CHECK(looks::look_touches_face(shipped, f, 1.0 / 12, -1.0 / 24, 0.004));
+            }
+            if (p.kind == L::PartKind::Firebox) {
+                CHECK(has(L::Port::Gas, true, 4) && has(L::Port::Gas, true, 3) && has(L::Port::Data, false, -1) && has(L::Port::Torque, false, -1));
+                CHECK(faces[0].y <= 2 && faces[0].z == 0);              // air in low on the front
+                CHECK(faces[1].y == p.cells[1] - 1);                    // flue out on top
+            } else if (p.kind == L::PartKind::Boiler) {
+                CHECK(has(L::Port::Gas, false, 3) && has(L::Port::Liquid, false, -1) && has(L::Port::Data, false, -1));
+                for (const auto& f : faces) {
+                    if (f.port == L::Port::Gas) CHECK(f.y == p.cells[1] - 1);           // steam off the dome
+                    if (f.port == L::Port::Liquid) CHECK(f.y + f.b <= p.cells[1] / 2);    // feed water low
+                }
+            } else {
+                CHECK(has(L::Port::Gas, true, 3) && has(L::Port::Gas, true, 4) && has(L::Port::Torque, false, 5) && has(L::Port::Data, false, -1));
+            }
             CHECK(v.get("logic_nodes").array.size() == (cls == "gas_pump_centrifugal" ? 2u : 0u));
             CHECK(v.get("inspection_geometry").array.size() == (cls == "gas_pump_centrifugal" ? 1u : 2u));
             bool recipe = false;

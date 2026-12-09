@@ -326,6 +326,7 @@ inline int picked_steam(const std::string& id) { (void)id; return 0; }
 // The shipped look on the part grid (box corner at -cell/2, as the other parts' meshes).
 inline bool build_steam_picked(MeshBuilder& mb, const std::string& id, const int cells[3], double cell) {
     if (!build_steam(mb, id, picked_steam(id), {cells[0] * cell, cells[1] * cell, cells[2] * cell})) return false;
+    if (const logic::PartDef* p = logic::part_def(id)) add_port_fittings(mb, anyapocalypse::steam::steam_faces(*p), cell);   // APOC_PORTS
     for (auto& q : mb.verts) for (int j = 0; j < 3; ++j) q.pos[j] = float(q.pos[j] - cell / 2);
     return true;
 }

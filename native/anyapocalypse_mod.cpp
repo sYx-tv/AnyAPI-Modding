@@ -10,13 +10,17 @@
 // the Workshop (everything near you in tabs). Stripped map props break and are removed; felled trees drop a log
 // and are left out of their tile the next time it loads.
 //
-// Power (APOC_POWER): powered benches, fridges and generators take the stock electric port on any face; the
-// electric cable tool links ports. Once a second the host reads each vehicle's electric nodes (which island the
+// Power (APOC_POWER): powered benches, fridges and generators take the stock electric port on their electric port
+// face (APOC_PORTS: one marked fitting on each look; steam and water parts have their pipe, shaft and data faces
+// where their looks have the flanges); the electric cable tool links ports. Once a second the host reads each vehicle's electric nodes (which island the
 // game flooded each port into, and what part each port mates with), sums generators, consumers and stock batteries
 // per island, charges or drains those batteries, and a bench runs when its network has the watts. If the read
 // fails the 0.1.4 rule (a running generator within 25 m) comes back, logged as mode=radius.
 // Town furniture (APOC_FURN): the stock lathes, desks, saws, lab gear, cookers, fridges and shelves listed in
-// kFurniture work as our benches wherever they stand (an electric port within 2 m is a machine's plug).
+// kFurniture work as our benches wherever they stand. The powered ones get a real electric port face: the stock
+// definitions file loads as our copy with those faces added (APOC_PORTS), so a machine runs only from a port bolted
+// on it and cabled to a generator; if that copy can't be made or doesn't take, an electric port within 2 m is the
+// machine's plug (logged).
 //
 // Co-op: everything runs on the host's server thread. A joiner's Workshop screen (or part menu) is built by the
 // host at the joiner's position and from the joiner's inventory, sent over the mod's own Steam message line
@@ -51,6 +55,7 @@
 #include "route_cell.h"
 #include "vehicle_reads.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <atomic>
 #include <cmath>
@@ -209,6 +214,8 @@ double g_rate_stock[3]{};
 
 std::filesystem::path g_data_dir;                   // mods/AnyApocalypse
 std::string g_items_json, g_parts_json, g_zombies_json;
+std::string g_stock_parts_json;                     // APOC_PORTS: the player's stock definitions with the town machines' port faces
+std::atomic<bool> g_furn_ports{false};              // APOC_PORTS: a loaded definition container holds them (else the 2 m fallback)
 thread_local bool t_adding = false;
 
 void log(int level, const char* fmt, ...) {
@@ -439,6 +446,23 @@ bool write_parts(const std::filesystem::path& game) {
     return true;
 }
 
+// APOC_PORTS: the stock definitions file with the town machines' port faces (logic.h kFurniturePorts), written next
+// to our own definitions from the player's own game files at every start (never shipped). hk_part_add hands it to
+// the container in place of the stock file. Not written: the town machines keep the 2 m plug rule (logged).
+bool write_stock_ports(const std::filesystem::path& game) {
+    std::string text = read_text(game / L"rom" / L"data" / L"vehicle_component_definitions.json");
+    std::vector<std::string> patched, skipped;
+    std::string out = text.empty() ? std::string() : L::patch_stock_ports(text, patched, skipped);
+    std::string skip;
+    for (const auto& id : skipped) skip += (skip.empty() ? "" : ",") + id;
+    if (out.empty()) { log(1, "APOC_PORTS stock=0 reason=%s (town machines keep the 2 m plug rule)", text.empty() ? "stock_file_unreadable" : "nothing_patched"); return false; }
+    std::filesystem::path file = g_data_dir / L"apoc_stock_parts.json";
+    if (!write_text(file, out)) { log(1, "APOC_PORTS stock=0 reason=could_not_write (town machines keep the 2 m plug rule)"); return false; }
+    g_stock_parts_json = utf8(file);
+    log(skipped.empty() ? 0 : 1, "APOC_PORTS stock=1 patched=%d/%d skipped=%s", int(patched.size()), L::kFurniturePortCount, skip.empty() ? "none" : skip.c_str());
+    return true;
+}
+
 // Zombie kinds: clones of a stock kind with health, speed and damage scaled. Keys a stock entry leaves out take
 // the game's defaults, so the stock values are read with those defaults (zombie_definitions.schema.md).
 bool write_zombies(const std::filesystem::path& game) {
@@ -528,8 +552,50 @@ void hk_inv_add(void* container, const void* file, const void* outfit) {
     static std::atomic<int> logs{4};
     if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, "APOC_ITEMS added=%d found_after=%d", ok ? 1 : 0, find_item_def(container, L::kMaterials[0].id) ? 1 : 0);
 }
+// True when a definition file (a vector<ref<definition>> at +0) holds the given id: the stock file, for APOC_PORTS.
+bool file_holds(const void* file, const char* id) {
+    bool found = false;
+    vehicle_reads::for_each_ref(static_cast<const uint8_t*>(file), 8192, [&](uint8_t* def) {
+        if (anymaker::readable(def, 16) && read_string(def) == id) { found = true; return false; }
+        return true;
+    });
+    return found;
+}
+// APOC_PORTS check: the container's definition of `id` carries our port face last in m_surfaces (+144, 72 B
+// surfaces: m_position +16, m_direction +36, m_type +56) and the face's bit in m_mateable_port_types (+608).
+bool furniture_face_live(const void* container, const L::FurniturePort& fp) {
+    const uint8_t* def = find_part_def(container, fp.id);
+    if (!def || !anymaker::readable(def, 616)) return false;
+    anymaker::gc_vector_raw v;
+    std::memcpy(&v, def + 144, sizeof v);
+    if (v.count <= 0 || v.element_size != 72) return false;
+    auto* last = v.at<std::array<uint8_t, 72>>(v.count - 1);
+    if (!last || !anymaker::readable(last->data(), 72)) return false;
+    int32_t pos[3], dir;
+    std::memcpy(pos, last->data() + 16, 12); std::memcpy(&dir, last->data() + 36, 4);
+    uint32_t bits = rd<uint32_t>(def, 608);
+    return pos[0] == fp.face.x && pos[1] == fp.face.y && pos[2] == fp.face.z && dir == fp.face.dir &&
+           read_string(last->data() + 56) == "port" && (bits & uint32_t(L::port_bit(fp.face.port))) != 0;
+}
 void hk_part_add(void* container, const void* file) {
-    reinterpret_cast<add2_t>(h_part_add.original)(container, file);
+    // APOC_PORTS: the stock file goes in as our patched copy (the same definitions, the town machines with port faces).
+    bool swapped = false;
+    if (g_ready && !g_stop && !t_adding && container && file && !g_stock_parts_json.empty()) {
+        bool stock = false;
+        APOC_TRY { stock = file_holds(file, L::kFurniturePorts[0].id); } APOC_EXCEPT { stock = false; }
+        if (stock) {
+            swapped = load_and_add(part_file_ctor, part_file_dtor, part_file_load, g_stock_parts_json,
+                                   [&](void* f) { reinterpret_cast<add2_t>(h_part_add.original)(container, f); });
+            int live = 0;
+            if (swapped) for (const auto& fp : L::kFurniturePorts) { bool ok = false; APOC_TRY { ok = furniture_face_live(container, fp); } APOC_EXCEPT { ok = false; } live += ok; }
+            if (live > 0) g_furn_ports = true;
+            static std::atomic<int> logs{4};
+            if (logs.fetch_sub(1) > 0)
+                log(swapped && live == L::kFurniturePortCount ? 0 : 1, "APOC_HOOK furniture_ports=%d (stock definitions loaded from our copy=%d, port faces live %d/%d; %s)",
+                    live > 0 ? 1 : 0, swapped ? 1 : 0, live, L::kFurniturePortCount, live > 0 ? "town machines take a bolted electric port" : "2 m plug fallback");
+        }
+    }
+    if (!swapped) reinterpret_cast<add2_t>(h_part_add.original)(container, file);
     if (!g_ready || g_stop || t_adding || !container || g_parts_json.empty() || find_part_def(container, L::kParts[0].id)) return;
     bool ok = load_and_add(part_file_ctor, part_file_dtor, part_file_load, g_parts_json,
                            [&](void* f) { reinterpret_cast<add2_t>(h_part_add.original)(container, f); });
@@ -1021,9 +1087,11 @@ void power_tick(const std::vector<PortSeen>& ports, const std::vector<StoreSeen>
         L::Network& n = nets[st.net];
         n.stored += std::min(e, c); n.capacity += c;
     }
-    // Furniture takes no port: an electric port within kPlugRange is its plug (the best-fed network wins).
+    // Town machines (APOC_PORTS): on their network through the port bolted on their own face, like our benches (the
+    // mate above). Only when their stock definitions could not be given that face: an electric port within kPlugRange
+    // is the plug (the best-fed network wins), the 0.1.5 rule.
     for (const auto& f : T.placed) {
-        if (!f.furn || L::power_need(*f.def, f.furn) != L::Power::Electric) continue;
+        if (g_furn_ports || !f.furn || L::power_need(*f.def, f.furn) != L::Power::Electric) continue;
         uintptr_t best = 0; double best_supply = -1;
         for (const auto& p : ports) {
             if (dist2(p.at, f.at) > L::kPlugRange * L::kPlugRange) continue;
@@ -1038,7 +1106,7 @@ void power_tick(const std::vector<PortSeen>& ports, const std::vector<StoreSeen>
         if (L::power_need(*p.def, p.furn) != L::Power::Electric) continue;
         PowerInfo& pi = out[p.key];
         pi.watts = L::part_watts(*p.def);
-        pi.plug = p.furn != nullptr;
+        pi.plug = p.furn != nullptr && !g_furn_ports;
         pi.drawing = p.def->kind == L::PartKind::Fridge;
         for (const auto& j : T.jobs) if (j.bench_key == p.key) pi.drawing = true;
         auto it = on.find(p.key);
@@ -1213,8 +1281,9 @@ std::pair<std::string, std::string> power_row(const Placed& p) {
         return {on ? "Power: connected" : "Power: no generator running", on ? "A running generator is within 25 m (cable read off: see the log)." : "Needs a running generator within 25 m (cable read off: see the log)."};
     }
     const PowerInfo* pi = power_of(p);
-    if (!pi) return L::power_text(L::PowerState::NoCable, L::Network{}, L::part_watts(*p.def), p.furn != nullptr);
-    return L::power_text(pi->state, pi->net, pi->watts, pi->plug);
+    std::string where = L::electric_face_where(p.furn ? p.furn->id : p.def->id);
+    if (!pi) return L::power_text(L::PowerState::NoCable, L::Network{}, L::part_watts(*p.def), p.furn != nullptr && !g_furn_ports, where);
+    return L::power_text(pi->state, pi->net, pi->watts, pi->plug, where);
 }
 // What a player sees a thing called: a town piece by its own name, with the part it works as.
 std::string shown(const Placed& p) {
@@ -3091,6 +3160,7 @@ void install() {
         std::error_code ec;
         std::filesystem::create_directories(g_data_dir, ec);
         if (!write_items(game) || !write_parts(game)) { log(2, "APOC_OFF reason=could_not_write_definitions"); return; }
+        write_stock_ports(game);   // APOC_PORTS (optional: logged, the 2 m plug rule stays without it)
         load_land(game);
         if (!h_tick.install(tick, (void*)&hk_tick) || !h_inv_add.install(inv_add, (void*)&hk_inv_add) || !h_part_add.install(part_add, (void*)&hk_part_add)) {
             remove_hooks();
@@ -3159,7 +3229,8 @@ void install() {
             for (const auto& p : L::kParts) if (L::port_types(p) & L::kPortElectric) ++ported;
             log(component_transform ? 0 : 1, "APOC_HOOK power_cables=%d (no hook: reads each vehicle's electric nodes once a second; %d parts take a stock electric port)",
                 component_transform ? 1 : 0, ported);
-            log(0, "APOC_HOOK furniture_benches=1 (%d stock furniture ids work as benches, racks and fridges)", L::kFurnitureCount);
+            log(0, "APOC_HOOK furniture_benches=1 (%d stock furniture ids work as benches, racks and fridges; %d powered ones get a port face: %s)", L::kFurnitureCount,
+                L::kFurniturePortCount, g_stock_parts_json.empty() ? "not written, 2 m plug rule" : "on the next definitions load");
         }
         pins::client_ref = static_cast<uint8_t**>(global(bind::g_client));
         g_rate_globals[0] = static_cast<double*>(global(bind::g_infection_max_seconds));
