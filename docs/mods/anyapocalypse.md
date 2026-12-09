@@ -5,9 +5,9 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
 
 ## What 0.1.x has (rough first pass of every system)
 
-- **Materials** (38 `apoc_` items, small stacks): logs, stone, ores, coal, sand, crude oil, scrap, planks, steel,
+- **Materials** (41 `apoc_` items, small stacks): logs, stone, ores, coal, sand, crude oil, scrap, planks, steel,
   copper, glass, rubber, plastic, wiring, electronics, gunpowder, fuels, concrete; bunker-only military alloy,
-  circuit core, power cell; blueprints; crops and meals. Found in loot in small amounts.
+  circuit core, power cell, mutagen gland, composite plate, servo actuator, reactor core; blueprints; crops and meals. Found in loot in small amounts.
 - **Tools and weapons**: pickaxe, sledgehammer, chainsaw, wrench set, angle grinder, cutting torch, pry bar, pipe
   club, spear, cleaver; pipe shotgun, zip pistol, scrap rifle (clones of stock classes).
 - **Parts** (placeholder looks, real looks in phase 2): 9 benches (Sawmill, Workbench, Forge, Machine Shop,
@@ -48,6 +48,12 @@ AnyApocalypse part. Survival worlds only. Experimental (game 0.2.0 / Steam build
   worth it (benches 3, machines 2, other pieces 1; 12 or more), announced 25 s ahead with a direction and a pin.
   At most 8 alive; raids at most every 90 min per base. They keep their gear when they fall.
 - **Bunkers**: extra bunker-only materials and blueprints per room, about 1 in 15 rooms a vault.
+- **Bunkers**: extra bunker-only materials and blueprints per room, about 1 in 15 rooms a richer cache.
+- **Bunker vaults** (APOC_VAULT): each bunker's end layer holds a sealed strongbox and its Vault Sentry; the
+  sentry (or, once bosses are on, the final boss) drops the vault key. Carry both and open it from the Workshop's
+  Vault tab: once per bunker, kept in the world file. Deeper layers get more and tougher zombies (later bunkers
+  more). Four new bunker-only materials: Mutagen Gland (Antiviral Serum), Composite Plate (the stock Ballistic
+  Vest, Composite Wall), Servo Actuator (Servo Gate), Reactor Core (Compact Reactor: 15 kW, no fuel).
 - **Quarry pins**: with AnyMap installed, every quarry within 2 km shows as a red pin on the map (worked out from
   the world seed on each PC, so joiners see them too).
 - **Body**: cold, heat and infection build faster in overhaul mode.

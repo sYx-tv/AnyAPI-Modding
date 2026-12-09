@@ -80,6 +80,12 @@ inline constexpr Material kMaterials[] = {
     {"apoc_military_alloy", "Military Alloy", "Found only in bunkers. Top-tier frames, armour and the Fab Lab.", 10, 3, "weapons", 0.0, MatKind::Bunker},
     {"apoc_circuit_core", "Circuit Core", "Found only in bunkers. Top-tier electronics and the Fab Lab.", 10, 3, "electronics", 0.0, MatKind::Bunker},
     {"apoc_power_cell", "Power Cell", "Found only in bunkers. Powers Fab Lab builds and top-tier gear.", 10, 3, "electronics", 0.0, MatKind::Bunker},
+    // APOC_VAULT (2026-12-09, Nate: "bunker vaults and bosses and bunker only materials are the ideal"): the four
+    // bunker-only materials from the bosses and the vaults (never in world loot; deep bunker rooms now and then).
+    {"apoc_mutagen_gland", "Mutagen Gland", "Found only in bunkers (Quarantine Wing). Antiviral Serum at the Refinery.", 5, 4, "medical", 0.0, MatKind::Bunker},
+    {"apoc_composite_plate", "Composite Plate", "Found only in bunkers (Garrison Armoury). Ballistic vests and the Composite Wall at the Fab Lab.", 5, 4, "weapons", 0.0, MatKind::Bunker},
+    {"apoc_servo_actuator", "Servo Actuator", "Found only in bunkers (Reactor Command). The Servo Gate at the Fab Lab.", 5, 4, "mechanical", 0.0, MatKind::Bunker},
+    {"apoc_reactor_core", "Reactor Core", "Found only in the deepest bunker. The heart of a Compact Reactor (Fab Lab).", 1, 5, "electronics", 0.0, MatKind::Bunker},
     {"apoc_blueprint", "Blueprint", "Study it at any bench to learn a recipe your crew doesn't know yet.", 5, 1, "survival", 0.06, MatKind::Raw},
     {"apoc_potato", "Potato", "Eat it raw (a little), cook it, or plant it in a Planter Bed.", 20, 0, "food", 0.15, MatKind::Crop},
     {"apoc_corn", "Corn", "Eat it, cook it, plant it, or brew Biofuel.", 20, 0, "food", 0.1, MatKind::Crop},
@@ -470,6 +476,23 @@ inline constexpr GunDef kGuns[] = {
 };
 inline constexpr int kGunCount = int(sizeof(kGuns) / sizeof(kGuns[0]));
 
+// APOC_VAULT: other items cloned from a stock class. The serum is a pills clone (the stock Antibiotics class clears
+// infection: its effect is the class's code, the definition has no effect fields, so likely the clone does the same).
+// The vault keys are keycard clones (they keep the stock keycard look); the strongboxes are one-count ammo_box clones
+// (a sealed case you carry out and open with its key). look: has its own design in anyapocalypse_item_mesh.h.
+struct ExtraItem { const char* id; const char* name; const char* text; const char* template_class; int stack; bool look; };
+inline constexpr ExtraItem kExtraItems[] = {
+    {"apoc_antiviral_serum", "Antiviral Serum", "Brewed from a bunker Mutagen Gland. Clears infection and restores some blood, like antibiotics. Self only.", "pills", 1, true},
+    {"apoc_vault_key_0", "Quarantine Wing Vault Key", "Taken from the Quarantine Wing's guardian. Opens that bunker's vault strongbox: carry both, Workshop > Vault.", "keycard", 1, false},
+    {"apoc_vault_key_1", "Garrison Armoury Vault Key", "Taken from the Garrison Armoury's guardian. Opens that bunker's vault strongbox: carry both, Workshop > Vault.", "keycard", 1, false},
+    {"apoc_vault_key_2", "Reactor Command Vault Key", "Taken from Reactor Command's guardian. Opens that bunker's vault strongbox: carry both, Workshop > Vault.", "keycard", 1, false},
+    {"apoc_vault_case_0", "Quarantine Wing Strongbox", "A sealed bunker vault strongbox. Needs the Quarantine Wing Vault Key: carry both, Workshop > Vault.", "ammo_box", 1, true},
+    {"apoc_vault_case_1", "Garrison Armoury Strongbox", "A sealed bunker vault strongbox. Needs the Garrison Armoury Vault Key: carry both, Workshop > Vault.", "ammo_box", 1, true},
+    {"apoc_vault_case_2", "Reactor Command Strongbox", "A sealed bunker vault strongbox. Needs the Reactor Command Vault Key: carry both, Workshop > Vault.", "ammo_box", 1, true},
+};
+inline constexpr int kExtraItemCount = int(sizeof(kExtraItems) / sizeof(kExtraItems[0]));
+inline const ExtraItem* extra_item(const std::string& id) { for (const auto& e : kExtraItems) if (id == e.id) return &e; return nullptr; }
+
 // Which tool a held item is, by its definition id (ours) or by a stock id that plainly is one.
 inline Tool tool_of(const std::string& id) {
     for (const auto& t : kTools) if (id == t.id) return t.tool;
@@ -505,7 +528,7 @@ inline constexpr double kPowerRange = 25.0;   // metres from a running generator
 inline constexpr double kBenchRange = 4.0;    // metres: how close you stand to use a bench
 
 enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack, Firebox, Boiler, SteamEngine, RainCatcher, Well };   // Firebox..SteamEngine: steam (anyapocalypse_steam.h); RainCatcher, Well: water (anyapocalypse_water.h)
-enum class Fuel { None, Wood, Coal, Diesel };
+enum class Fuel { None, Wood, Coal, Diesel, Core };   // Core: the Compact Reactor, never fuelled (APOC_VAULT)
 struct PartDef {
     const char* id; const char* name; const char* text; PartKind kind; Bench bench; Fuel fuel;
     int cells[3];          // size in cells (1/12 m), x y z
@@ -525,6 +548,7 @@ inline constexpr PartDef kParts[] = {
     {"apoc_gen_wood", "Wood Generator", "Burns logs, planks or charcoal for power. Smoky and loud.", PartKind::Generator, Bench::Hand, Fuel::Wood, {12, 12, 10}, {110, 70, 50}, 1, 0.02, 0},
     {"apoc_gen_coal", "Coal Generator", "Burns coal or charcoal. Steady power.", PartKind::Generator, Bench::Hand, Fuel::Coal, {14, 12, 12}, {40, 40, 44}, 2, 0.01, 0},
     {"apoc_gen_diesel", "Diesel Generator", "Burns diesel or biofuel. Strongest, quietest.", PartKind::Generator, Bench::Hand, Fuel::Diesel, {14, 10, 10}, {180, 40, 30}, 3, 0.008, 0},
+    {"apoc_gen_reactor", "Compact Reactor", "A bunker Reactor Core in a shielded cask. Needs no fuel: 15 kW on its electric cable, day and night, almost silent.", PartKind::Generator, Bench::Hand, Fuel::Core, {12, 14, 12}, {60, 200, 230}, 5, 0.0, 0},
     {"apoc_planter", "Planter Bed", "Plant a crop (look at it and press E), water it, harvest it days later.", PartKind::Planter, Bench::Hand, Fuel::None, {24, 4, 12}, {90, 60, 30}, 0, 0.03, 0},
     {"apoc_fridge", "Powered Fridge", "Keeps food cold while a generator on its cable runs.", PartKind::Fridge, Bench::Hand, Fuel::None, {10, 20, 10}, {225, 225, 225}, 2, 0.02, 0},
     {"apoc_material_rack", "Material Rack", "A marker for your stockpile; materials count from crates within 4 m when crafting.", PartKind::Rack, Bench::Hand, Fuel::None, {18, 20, 6}, {100, 100, 90}, 0, 0.02, 0},
@@ -535,6 +559,8 @@ inline constexpr PartDef kParts[] = {
     {"apoc_wall_concrete", "Concrete Wall", "2 m base wall. Toughest tier.", PartKind::Base, Bench::Hand, Fuel::None, {24, 24, 3}, {170, 170, 165}, 3, 0.0, 3},
     {"apoc_gate_wood", "Wooden Gate", "2 m gate panel. Hinge it to a wall.", PartKind::Base, Bench::Hand, Fuel::None, {24, 24, 2}, {150, 110, 70}, 0, 0.0, 0},
     {"apoc_gate_steel", "Steel Gate", "2 m gate panel of steel.", PartKind::Base, Bench::Hand, Fuel::None, {24, 24, 2}, {110, 115, 120}, 2, 0.0, 2},
+    {"apoc_gate_servo", "Servo Gate", "2 m armoured gate panel with a servo hinge housing. Hinge it with a stock Hinge Pin and drive it from an Actuator Stepper Motor for a powered gate.", PartKind::Base, Bench::Hand, Fuel::None, {24, 24, 3}, {80, 110, 140}, 4, 0.0, 3},
+    {"apoc_wall_composite", "Composite Wall", "2 m base wall faced with bunker composite plate. Tougher than concrete.", PartKind::Base, Bench::Hand, Fuel::None, {24, 24, 3}, {96, 104, 80}, 4, 0.0, 3},
     {"apoc_floor_wood", "Wooden Floor", "2 m floor or roof panel.", PartKind::Base, Bench::Hand, Fuel::None, {24, 2, 24}, {140, 100, 65}, 0, 0.0, 0},
     {"apoc_floor_concrete", "Concrete Floor", "2 m floor or roof slab.", PartKind::Base, Bench::Hand, Fuel::None, {24, 3, 24}, {165, 165, 160}, 3, 0.0, 3},
     {"apoc_spikes", "Spike Barricade", "Slows and hurts what runs into it.", PartKind::Base, Bench::Hand, Fuel::None, {24, 12, 8}, {90, 70, 50}, 0, 0.0, 0},
@@ -569,7 +595,9 @@ inline int port_types(const PartDef& p);   // the bits its port faces take (APOC
 // Watts: a bench draws while a job runs at it and needs that much spare to be called powered; a fridge always draws.
 inline constexpr double kBenchWatts[kBenchCount] = {0, 0, 0, 0, 2000, 600, 1500, 0, 0, 4000};
 inline constexpr double kFridgeWatts = 150;
-inline double generator_watts(Fuel f) { return f == Fuel::Wood ? 2500 : f == Fuel::Coal ? 4000 : f == Fuel::Diesel ? 6000 : 0; }
+inline double generator_watts(Fuel f) { return f == Fuel::Wood ? 2500 : f == Fuel::Coal ? 4000 : f == Fuel::Diesel ? 6000 : f == Fuel::Core ? 15000 : 0; }
+// A generator that runs without fuel (the Compact Reactor): always on while it stands.
+inline bool needs_no_fuel(Fuel f) { return f == Fuel::Core; }
 inline double part_watts(const PartDef& p) { return p.kind == PartKind::Fridge ? kFridgeWatts : p.kind == PartKind::Bench ? kBenchWatts[int(p.bench)] : 0; }
 inline constexpr double kChargeEfficiency = 0.9;   // a surplus charges the batteries on the network at 90%
 inline constexpr double kBatteryCoverSeconds = 60; // a battery short of a minute's draw counts as flat
@@ -762,6 +790,7 @@ inline constexpr PartFace kCompassFaces[] = {
     {"apoc_gen_wood", {Port::Electric, "the terminal box on the dynamo's back end (power out)", 9, 1, 9, 5, 2, 2}},
     {"apoc_gen_coal", {Port::Electric, "the terminal box on the right of the alternator housing (power out)", 13, 3, 5, 1, 2, 2}},
     {"apoc_gen_diesel", {Port::Electric, "the output socket on the right side of the sound box (power out)", 13, 2, 4, 1, 2, 2}},
+    {"apoc_gen_reactor", {Port::Electric, "the terminal box low on the right of the cask's skid (power out)", 11, 2, 5, 1, 2, 2}},
     {"apoc_fridge", {Port::Electric, "the plug socket low on the back", 6, 1, 9, 5, 2, 2}},
 };
 inline std::vector<Face> compass_faces(const PartDef& p) {
@@ -977,7 +1006,17 @@ inline constexpr RecipeRow kRecipes[] = {
     {"apoc_rain_catcher", 1, Bench::Workbench, 20, false, 0, "apoc_plastic:6,apoc_scrap_metal:2"},
     {"apoc_rain_catcher", 1, Bench::Forge, 25, false, 0, "apoc_steel:5,apoc_scrap_metal:4"},
     {"apoc_well", 1, Bench::Forge, 45, false, 0, "apoc_stone:24,apoc_steel:4,apoc_scrap_metal:4,apoc_planks:2"},
+    // APOC_VAULT: what the bunker-only materials unlock (no blueprint: the material is the key).
+    {"apoc_antiviral_serum", 2, Bench::Refinery, 30, false, 4, "apoc_mutagen_gland:1,apoc_plastic:1,apoc_clean_water:1"},
+    {"military_plate_vest", 1, Bench::FabLab, 90, false, 4, "apoc_composite_plate:2,apoc_cloth:6,apoc_military_alloy:1"},
+    {"apoc_wall_composite", 1, Bench::FabLab, 40, false, 4, "apoc_composite_plate:1,apoc_concrete:6,apoc_steel:4"},
+    {"apoc_gate_servo", 1, Bench::FabLab, 60, false, 4, "apoc_servo_actuator:1,apoc_steel:10,apoc_wiring:4,apoc_lubricant:1"},
+    {"apoc_gen_reactor", 1, Bench::FabLab, 150, false, 5, "apoc_reactor_core:1,apoc_military_alloy:4,apoc_circuit_core:2,apoc_steel:16,apoc_copper:10"},
 };
+// Stock definitions our own recipes make (not otherwise craftable: clothing is loot-only in auto_recipe). The stock
+// Ballistic Vest is the game's own plate carrier: bullets and melee hits on its plates do no damage.
+inline constexpr const char* kStockOutputs[] = {"military_plate_vest"};
+inline bool stock_output(const std::string& id) { for (const char* s : kStockOutputs) if (id == s) return true; return false; }
 inline constexpr int kRecipeRowCount = int(sizeof(kRecipes) / sizeof(kRecipes[0]));
 
 inline bool mechanical_output(const std::string& id) {
@@ -1570,10 +1609,12 @@ inline double loot_factor(const Entry& e, bool overhaul) {
 
 // ------------------------------------------------------------------ bunkers
 // Bunker loot (dungeon tiles) gets the bunker-only materials and blueprints added, more the deeper the room.
-inline std::vector<Stack> bunker_bonus(uint64_t roll, int depth, bool vault) {
+// `cache`: a rare richer loot spot (about 1 in 15 rooms). The real vaults are below (APOC_VAULT). From loot level 2
+// deep rooms now and then hold one of the boss materials too (never the Reactor Core: boss and vault only).
+inline std::vector<Stack> bunker_bonus(uint64_t roll, int depth, bool cache) {
     std::vector<Stack> out;
     Rng g(roll);
-    if (vault) {
+    if (cache) {
         out.push_back({"apoc_blueprint", 2 + g.range(0, 1)});
         out.push_back({"apoc_military_alloy", 2 + g.range(0, 2)});
         out.push_back({"apoc_circuit_core", 1 + g.range(0, 2)});
@@ -1586,6 +1627,10 @@ inline std::vector<Stack> bunker_bonus(uint64_t roll, int depth, bool vault) {
     if (g.real() < c * 0.6) out.push_back({"apoc_circuit_core", 1});
     if (g.real() < c * 0.4) out.push_back({"apoc_power_cell", 1});
     if (g.real() < 0.3) out.push_back({"apoc_gunpowder", g.range(2, 6)});
+    if (depth >= 2) {
+        static const char* const rare[] = {"apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator"};
+        if (g.real() < c * 0.12) out.push_back({rare[g.next() % 3], 1});
+    }
     return out;
 }
 
@@ -1681,14 +1726,16 @@ inline const BossDef* bunker_boss(int bunker, BossRole role) {
 }
 inline int ability_count(uint32_t a) { int n = 0; for (; a; a &= a - 1) ++n; return n; }
 
-// Bunker-only boss drops, proposed (not in kMaterials yet: their item looks need Nate's approval too). With the
-// three bunker materials already in (military alloy, circuit core, power cell) that makes seven bunker-only things.
+// Bunker-only boss drops, in kMaterials since APOC_VAULT (looks: design A until Nate picks). With the three bunker
+// materials already in (military alloy, circuit core, power cell) that makes seven bunker-only things.
 struct BossMaterial { const char* id; const char* name; const char* unlocks; };
 inline constexpr BossMaterial kBossMaterials[] = {
-    {"apoc_mutagen_gland", "Mutagen Gland", "Antiviral serum (clears infection) and acid rounds, at the Chemistry bench"},
-    {"apoc_composite_plate", "Composite Plate", "Plate-carrier armour and armoured vehicle panels, at the Fab Lab"},
-    {"apoc_servo_actuator", "Servo Actuator", "Powered doors, a powered winch and the auto-loader, at the Fab Lab"},
-    {"apoc_reactor_core", "Reactor Core", "The Compact Reactor: a no-fuel generator for a whole base, at the Fab Lab"},
+    // Acid rounds are left out: the stock guns take ammo by hard-coded stock ammo-box id (proven static, e.g.
+    // gun_pump_action_shotgun names 12_gauge_shotgun_cartridges_ammobox), so a new ammo item would load into nothing.
+    {"apoc_mutagen_gland", "Mutagen Gland", "Antiviral Serum (clears infection), at the Refinery"},
+    {"apoc_composite_plate", "Composite Plate", "The stock Ballistic Vest (plate carrier) and the Composite Wall, at the Fab Lab"},
+    {"apoc_servo_actuator", "Servo Actuator", "The Servo Gate (hinge it, drive it from a stepper motor), at the Fab Lab"},
+    {"apoc_reactor_core", "Reactor Core", "The Compact Reactor: a no-fuel 15 kW generator for a whole base, at the Fab Lab"},
 };
 inline bool boss_material(const std::string& id) { for (const auto& m : kBossMaterials) if (id == m.id) return true; return false; }
 
@@ -1770,6 +1817,104 @@ inline int boss_pick_room(uint64_t seed, int candidates, int avoid = -1, int avo
     int k = int(mix(seed ^ 0x5EEDull) % uint64_t(ok));
     for (int i = 0; i < candidates; ++i) if (i != avoid && i != avoid2 && k-- == 0) return i;
     return -1;
+}
+
+// ------------------------------------------------------------------ APOC_VAULT: bunker vaults and harder layers
+// Each bunker has one vault: a sealed strongbox (kExtraItems apoc_vault_case_<bunker>) the populate hook leaves in a
+// room of the end layer the first time that layer streams in, guarded by a Vault Sentry (kVaultGuards, a scaled
+// stock tank: no new look). Its key (apoc_vault_key_<bunker>) drops from the bunker's final boss while bosses are on
+// (kBossesEnabled), else from the sentry. Carry both and open it from the Workshop (Vault tab): the strongbox and the
+// key are used up and the vault loot goes into your inventory. Once per bunker, kept in the world file ("vault"
+// lines): placed, key dropped, opened. The stock keycard reader route was read and left: the readers are vehicle
+// parts inside dungeon_assets button vehicles that the generator places for its own puzzle (door + key) with the
+// key string "S0<id>"; making a new locked door in a bunker would mean new generator entities (unproven).
+inline constexpr const char* kVaultKeys[kBunkerCount] = {"apoc_vault_key_0", "apoc_vault_key_1", "apoc_vault_key_2"};
+inline constexpr const char* kVaultCases[kBunkerCount] = {"apoc_vault_case_0", "apoc_vault_case_1", "apoc_vault_case_2"};
+struct VaultGuard { const char* id; const char* name; const char* base; double health, speed, damage; };
+inline constexpr VaultGuard kVaultGuards[kBunkerCount] = {   // x the stock kind's own values (tank: 18 blood)
+    {"apoc_vault_guard_0", "Containment Sentry", "tank", 1.6, 1.0, 1.6},
+    {"apoc_vault_guard_1", "Armoury Sentry", "tank", 2.0, 1.05, 1.9},
+    {"apoc_vault_guard_2", "Core Sentry", "tank", 2.5, 1.1, 2.2},
+};
+inline int bunker_index(int id) { return ((id % kBunkerCount) + kBunkerCount) % kBunkerCount; }
+inline int vault_of_key(const std::string& id) { for (int b = 0; b < kBunkerCount; ++b) if (id == kVaultKeys[b]) return b; return -1; }
+inline int vault_of_case(const std::string& id) { for (int b = 0; b < kBunkerCount; ++b) if (id == kVaultCases[b]) return b; return -1; }
+inline int vault_of_guard(const std::string& id) { for (int b = 0; b < kBunkerCount; ++b) if (id == kVaultGuards[b].id) return b; return -1; }
+// Which zombie carries bunker b's vault key: the final boss while bosses are on, else the sentry.
+inline const char* vault_key_carrier(int bunker, bool bosses_on) {
+    bunker = bunker_index(bunker);
+    if (bosses_on) if (const BossDef* f = bunker_boss(bunker, BossRole::Final)) return f->id;
+    return kVaultGuards[bunker].id;
+}
+// The bunker whose key a dead zombie of this definition drops, or -1.
+inline int vault_key_of_death(const std::string& def_id, bool bosses_on) {
+    for (int b = 0; b < kBunkerCount; ++b) if (def_id == vault_key_carrier(b, bosses_on)) return b;
+    return -1;
+}
+// 0 not placed yet, 1 the strongbox is in the bunker (or carried), 2 opened. key: the key has dropped once.
+struct VaultState { int state = 0; bool key = false; double x = 0, y = 0, z = 0; };
+inline constexpr int kVaultNone = 0, kVaultSealed = 1, kVaultOpened = 2;
+// The vault's room among a layer's rooms: a seeded room other than the self-destruct room (so you search the end
+// layer for it), the button room when it is the only one, -1 with no rooms.
+inline int vault_pick_room(uint64_t seed, int rooms, int button) {
+    if (rooms <= 0) return -1;
+    int r = boss_pick_room(seed ^ 0x7A017ull, rooms, button);
+    return r >= 0 ? r : (button >= 0 && button < rooms ? button : 0);
+}
+// What the vault holds: its bunker's own material in plenty, a little of the other two, the old bunker materials,
+// blueprints, and one themed prize (serum, the stock Ballistic Vest, or the Reactor Core and more cells). Each
+// bunker already completed adds a little.
+inline std::vector<Stack> vault_loot(int bunker, uint64_t roll, int completed) {
+    bunker = bunker_index(bunker);
+    completed = std::clamp(completed, 0, kBunkerCount);
+    Rng g(roll ^ 0x7A017ull);
+    static const char* const own[kBunkerCount] = {"apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator"};
+    std::vector<Stack> out;
+    out.push_back({own[bunker], 3 + g.range(0, 1) + completed / 2});
+    for (int b = 0; b < kBunkerCount; ++b) if (b != bunker) out.push_back({own[b], 1});
+    out.push_back({"apoc_military_alloy", 3 + g.range(0, 2) + completed});
+    out.push_back({"apoc_circuit_core", 2 + g.range(0, 1)});
+    out.push_back({"apoc_power_cell", 2 + g.range(0, 1)});
+    out.push_back({"apoc_blueprint", 3 + completed});
+    if (bunker == 0) out.push_back({"apoc_antiviral_serum", 3});
+    else if (bunker == 1) out.push_back({"military_plate_vest", 1});
+    else { out.push_back({"apoc_reactor_core", 1}); out.push_back({"apoc_power_cell", 2}); }
+    return out;
+}
+
+// Harder layers: each bunker layer, when it first streams in, gets extra zombies from kZombies on top of the
+// game's own: 1 near the entrance up to 6 on the end layer, a quarter more per bunker index (the three themes run
+// easy to hard) and 15% more per bunker already completed, at most kMaxLayerExtras. Deeper layers draw the tougher
+// kinds, and each bunker favours its theme's kinds.
+inline constexpr int kMaxLayerExtras = 12;
+inline double layer_depth(int layer, int layers) { return layers > 1 ? std::clamp(double(layer) / double(layers - 1), 0.0, 1.0) : 1.0; }
+inline int layer_extra_zombies(int layer, int layers, int bunker, int completed) {
+    if (layers <= 0 || layer < 0 || layer >= layers) return 0;
+    double n = (1.0 + 5.0 * layer_depth(layer, layers)) * (1.0 + 0.25 * bunker_index(bunker) + 0.15 * std::clamp(completed, 0, kBunkerCount));
+    return std::clamp(int(std::lround(n)), 0, kMaxLayerExtras);
+}
+inline double zombie_toughness(const ZombieVariant& z) { return z.health * z.damage; }
+inline bool theme_kind(int bunker, const std::string& id) {
+    switch (bunker_index(bunker)) {
+        case 0: return id == "apoc_bloater" || id == "apoc_crawler";
+        case 1: return id == "apoc_armoured" || id == "apoc_brute";
+        default: return id == "apoc_screamer" || id == "apoc_brute";
+    }
+}
+// The kZombies index for one extra zombie: near the entrance the weak kinds, at the end the tough ones.
+inline int layer_zombie_pick(uint64_t roll, int layer, int layers, int bunker) {
+    double lo = 1e9, hi = -1e9;
+    for (const auto& z : kZombies) { lo = std::min(lo, zombie_toughness(z)); hi = std::max(hi, zombie_toughness(z)); }
+    double d = layer_depth(layer, layers), w[kZombieCount], total = 0;
+    for (int i = 0; i < kZombieCount; ++i) {
+        double t = hi > lo ? (zombie_toughness(kZombies[i]) - lo) / (hi - lo) : 0.5;   // 0 weakest .. 1 toughest
+        w[i] = (1.0 - d) * (1.2 - t) + d * (0.2 + t) * 2.0;
+        if (theme_kind(bunker, kZombies[i].id)) w[i] *= 2.0;
+        total += w[i];
+    }
+    double u = unit(mix(roll ^ 0x1A7E5ull)) * total;
+    for (int i = 0; i < kZombieCount; ++i) { if (u < w[i]) return i; u -= w[i]; }
+    return kZombieCount - 1;
 }
 
 // ------------------------------------------------------------------ farming
@@ -1876,6 +2021,14 @@ inline std::string material_entry(const std::string& ammo_template, const Materi
         {"tech_tier", tier_text(m.tier, m.spawn)}, {"spawn_probability", spawn_text(m.spawn)}, {"loot_group", quoted(m.loot_group)},
     });
 }
+// APOC_VAULT kExtraItems: never world loot (tier 99, spawn 0); an ammo_box clone holds `stack`.
+inline std::string extra_entry(const std::string& tmpl, const ExtraItem& x) {
+    std::vector<std::pair<std::string, std::string>> f = {
+        {"id", quoted(x.id)}, {"name", quoted(x.name)}, {"description", quoted(x.text)}, {"tech_tier", "99"}, {"spawn_probability", "0.0"},
+    };
+    if (std::string(x.template_class) == "ammo_box") { f.push_back({"gun_magazine_capacity", std::to_string(std::max(1, x.stack))}); f.push_back({"category", "\"miscellaneous\""}); }
+    return clone_entry(tmpl, f);
+}
 inline std::string tool_entry(const std::string& tmpl, const ToolDef& t) {
     return clone_entry(tmpl, {
         {"id", quoted(t.id)}, {"name", quoted(t.name)}, {"description", quoted(t.text)},
@@ -1963,6 +2116,7 @@ struct WorldState {
     std::map<std::string, BenchStore> stores;   // bench key -> its slots
     std::map<std::string, SteamState> steam;    // steam part key -> its state
     std::map<std::string, WaterState> water;    // water part / town water point key -> its state
+    std::map<int, VaultState> vaults;           // APOC_VAULT: bunker id 0..2 -> its vault
     int64_t day = 0;
 };
 
@@ -2000,6 +2154,11 @@ inline std::string save_text(const WorldState& w) {
         char b[96];
         std::snprintf(b, sizeof b, " %d %.3f", x.steady, x.supply);
         o << "water " << k << b << "\n";
+    }
+    for (const auto& [b, v] : w.vaults) {
+        char t[160];
+        std::snprintf(t, sizeof t, "vault %d %d %d %.2f %.2f %.2f\n", b, v.state, v.key ? 1 : 0, v.x, v.y, v.z);
+        o << t;
     }
     for (const auto& [k, st] : w.stores) {
         if (st.in.empty() && st.out.empty()) continue;
@@ -2039,6 +2198,10 @@ inline WorldState load_text(const std::string& text) {
             if (!k.empty() && l) w.water[k] = x;
         }
         else if (key == "quarry") { std::string q; l >> q; if (!q.empty()) w.quarries_guarded.insert(q); }
+        else if (key == "vault") {
+            int b = -1, st = 0, k = 0; VaultState v; l >> b >> st >> k >> v.x >> v.y >> v.z;
+            if (l && b >= 0 && b < kBunkerCount) { v.state = std::clamp(st, kVaultNone, kVaultOpened); v.key = k != 0; w.vaults[b] = v; }
+        }
         else if (key == "store") {
             std::string k, in, out; l >> k >> in >> out;
             if (k.empty() || in.empty() || out.empty()) continue;
@@ -2055,6 +2218,7 @@ inline WorldState load_text(const std::string& text) {
 // Recipes the crew knows from the start: every recipe that needs no blueprint.
 // Fuel a bench or generator burns, in seconds per item.
 inline double fuel_seconds(const std::string& id, Fuel f) {
+    if (f == Fuel::Core || f == Fuel::None) return 0;   // the Compact Reactor takes no fuel
     if (f == Fuel::Diesel) return id == "apoc_diesel" ? 1800 : id == "apoc_biofuel" ? 1200 : 0;
     if (id == "apoc_coal") return f == Fuel::Wood ? 0 : 900;
     if (id == "apoc_charcoal") return 600;
@@ -2072,7 +2236,7 @@ inline double bench_fuel_seconds(const std::string& id) {
     return 0;
 }
 // Generator noise in metres (pulls zombies to your base).
-inline double generator_noise(Fuel f) { return f == Fuel::Wood ? 50 : f == Fuel::Coal ? 40 : 25; }
+inline double generator_noise(Fuel f) { return f == Fuel::Wood ? 50 : f == Fuel::Coal ? 40 : f == Fuel::Core ? 8 : 25; }
 
 // ------------------------------------------------------------------ bench menus: slots, what a player looks at
 // Puts up to `count` of `id` into the slots (fills a stack of the same thing first, then an empty slot). The slots
@@ -2202,7 +2366,8 @@ inline std::vector<Spot> nearest_spots(std::vector<Spot> v, double x, double z, 
 // PutIn: a = carried item id into the open bench's input slots; TakeOut: a = slot, b = 0 input / 1 output.
 // Steam: the open steam part's setting a (anyapocalypse_steam.h Setting) to b (percent, or rev/s for the governor).
 // WaterSource: the open water part's button a (anyapocalypse_water.h Do) with b (on/off, or the carried item id to fill).
-enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Steam, WaterSource, Last = WaterSource };
+// OpenVault: a = the carried strongbox item id (APOC_VAULT).
+enum class Act : int { None = 0, Craft, Study, Scrap, Repair, Plant, Water, Harvest, Fuel, ToggleLoot, Cancel, PutIn, TakeOut, Steam, WaterSource, OpenVault, Last = OpenVault };
 struct Row { std::string label, detail, button; Act act = Act::None; int a = 0, b = 0; bool enabled = true; std::string id; };
 struct Tab { std::string name; std::vector<Row> rows; };
 struct Screen {

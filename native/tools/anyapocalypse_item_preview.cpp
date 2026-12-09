@@ -13,7 +13,10 @@ int main(int argc, char** argv) {
         "apoc_biofuel", "apoc_concrete", "apoc_military_alloy", "apoc_circuit_core", "apoc_power_cell", "apoc_blueprint",
         "apoc_potato", "apoc_corn", "apoc_tomato", "apoc_wheat", "apoc_cooked_meat", "apoc_stew", "apoc_bread", "apoc_clean_water",
         "apoc_pickaxe", "apoc_sledgehammer", "apoc_chainsaw", "apoc_wrench_set", "apoc_angle_grinder", "apoc_cutting_torch",
-        "apoc_pry_bar", "apoc_pipe_club", "apoc_spear", "apoc_cleaver", "apoc_pipe_shotgun", "apoc_zip_pistol", "apoc_scrap_rifle"};
+        "apoc_pry_bar", "apoc_pipe_club", "apoc_spear", "apoc_cleaver", "apoc_pipe_shotgun", "apoc_zip_pistol", "apoc_scrap_rifle",
+        // APOC_VAULT (sheet looks/bunker_mats.png)
+        "apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator", "apoc_reactor_core", "apoc_antiviral_serum",
+        "apoc_vault_case_0", "apoc_vault_case_1", "apoc_vault_case_2"};
     int bad = 0;
     for (const char* id : ids)
         for (int v = 0; v < 2; ++v) {

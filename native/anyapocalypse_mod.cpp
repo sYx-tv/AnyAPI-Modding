@@ -113,6 +113,10 @@ constexpr ptrdiff_t dungeon_layers = 456;            // m_layers vector<server_s
 constexpr ptrdiff_t tile_definition = 64, tile_transform = 72 + 24, tile_layer = 312;
 constexpr ptrdiff_t tiledef_creatures = 160, tiledef_entities = 200;   // creature spots (96 B: mat34), entities (144 B)
 constexpr ptrdiff_t tiledef_entity_type = 96;        // entity_spawn_position.m_type (string)
+// server_scene.actor / actor_zombie (AnyCareer's, proven by its kill jobs in game)
+constexpr ptrdiff_t actor_blood = 72 + 24;           // _m_blood_factor (property_f64_compressed_u8), its value
+constexpr ptrdiff_t zombie_definition = 536;         // m_definition (ptr<const zombie_definition>); its m_id string at +0
+constexpr ptrdiff_t server_actor_position = 336 + 72;   // server_scene.actor.m_transform (mat34) .t
 constexpr ptrdiff_t peer_position = 0x1a18;
 constexpr ptrdiff_t peer_actor = 6648;
 constexpr ptrdiff_t actor_inventory = 1920;
@@ -200,6 +204,7 @@ using create_zombie_t = void (*)(uint8_t** ret, uint8_t* actors, uint8_t* scene,
 using create_zombie_plain_t = void (*)(uint8_t** ret, uint8_t* actors, uint8_t* scene, const uint8_t* definition, const Mat34* at);
 using generate_loot_t = void (*)(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* level);
 using dungeon_populate_t = void (*)(uint8_t* dungeon, uint8_t* scene, const int32_t* dungeon_id, const int32_t* layer);
+using zombie_damage_t = void (*)(uint8_t* zombie, uint8_t* scene, const double* amount, const double* extra, const uint8_t* src);
 using destroy_prop_t = void (*)(uint8_t* props, const int32_t* id, uint8_t* physics, uint8_t* tiles);
 using prop_damage_t = void (*)(uint8_t* prop, uint8_t* physics, const Vec3* normal, const Vec3* at);
 using load_vegetation_t = void (*)(uint8_t* tile);
@@ -223,7 +228,7 @@ uint64_t workshop_action, use_action;
 std::atomic<bool> g_stop{false}, g_ready{false};
 std::atomic<uint32_t> g_mode{ANY_MODE_UNKNOWN};
 
-anymaker::cell_hook h_tick, h_inv_add, h_part_add, h_zombie_add, h_ammo_init, h_melee, h_loot, h_veg_server, h_veg_client, h_populate;
+anymaker::cell_hook h_tick, h_inv_add, h_part_add, h_zombie_add, h_ammo_init, h_melee, h_loot, h_veg_server, h_veg_client, h_populate, h_zombie_damage;
 destroy_prop_t destroy_prop;
 prop_damage_t prop_damage;
 get_by_id_t peer_by_id;
@@ -420,6 +425,15 @@ bool write_items(const std::filesystem::path& game) {
         dress(g.id, e, anyapocalypse::looks::Fit::Gun);
         if (!e.empty()) { entries.push_back(e); ++guns; } else log(1, "APOC_ITEMS gun=%s skipped (no stock %s)", g.id, g.template_class);
     }
+    // APOC_VAULT: the serum (pills), the vault keys (keycard: the stock keycard look) and the strongboxes (ammo_box).
+    int extras = 0;
+    for (const auto& x : L::kExtraItems) {
+        std::string tmpl = stock_entry_of_class(root, text, x.template_class);
+        std::string e = tmpl.empty() ? std::string() : L::extra_entry(tmpl, x);
+        if (x.look) dress(x.id, e, anyapocalypse::looks::Fit::Centre);
+        if (!e.empty()) { entries.push_back(e); ++extras; } else log(1, "APOC_VAULT item=%s skipped (no stock %s)", x.id, x.template_class);
+    }
+    log(extras == L::kExtraItemCount ? 0 : 1, "APOC_VAULT items=%d/%d", extras, L::kExtraItemCount);
     std::string out = "{\n  \"definitions\": [\n";
     for (size_t i = 0; i < entries.size(); ++i) out += entries[i] + (i + 1 < entries.size() ? ",\n" : "\n");
     out += "  ]\n}\n";
@@ -566,6 +580,27 @@ bool write_zombies(const std::filesystem::path& game) {
         }
         log(bosses == L::kBossCount ? 0 : 1, "APOC_BOSSES defs=%d/%d", bosses, L::kBossCount);
     }
+    // APOC_VAULT: the vault sentries (scaled stock kinds, no new look), only placed by the populate hook.
+    int guards = 0;
+    for (const auto& z : L::kVaultGuards) {
+        std::string base_id = std::string("zombie_") + z.base;
+        for (const auto& def : root.get("definitions").array) {
+            if (def.kind != 'o' || def.get("id").text != base_id) continue;
+            std::string entry = text.substr(def.begin, def.end - def.begin);
+            char b[5][32];
+            std::snprintf(b[0], 32, "%.4f", num(def, "maximum_blood", 18.0) * z.health);
+            std::snprintf(b[1], 32, "%.4f", num(def, "move_speed_walk", 0.5) * z.speed);
+            std::snprintf(b[2], 32, "%.4f", num(def, "move_speed_run", 1.2) * z.speed);
+            std::snprintf(b[3], 32, "%.4f", num(def, "attack_damage", 0.1) * z.damage);
+            std::snprintf(b[4], 32, "%.1f", num(def, "attack_knockback", 400.0) * std::max(1.0, z.damage * 0.8));
+            std::string e = L::clone_entry(entry, {{"id", L::quoted(z.id)}, {"name", L::quoted(z.name)}, {"maximum_blood", b[0]}, {"move_speed_walk", b[1]},
+                                                    {"move_speed_run", b[2]}, {"attack_damage", b[3]}, {"attack_knockback", b[4]}, {"spawn_probability", "0.0"},
+                                                    {"spawn_group_size", "0"}, {"spawn_tier", "-1"}});
+            if (!e.empty()) { entries.push_back(e); ++guards; }
+            break;
+        }
+    }
+    log(guards == L::kBunkerCount ? 0 : 1, "APOC_VAULT guards=%d/%d", guards, L::kBunkerCount);
     if (entries.empty()) { log(1, "APOC_ZOMBIES ok=0 reason=no_base_kinds"); return false; }
     std::string out = "{\n  \"definitions\": [\n";
     for (size_t i = 0; i < entries.size(); ++i) out += entries[i] + (i + 1 < entries.size() ? ",\n" : "\n");
@@ -1148,6 +1183,7 @@ constexpr ptrdiff_t port_mated = 544, port_size = 552;
 constexpr ptrdiff_t battery_content = 480;          // battery.m_electric_content {m_energy, m_capacity} (AnyBattery's)
 }
 double fuel_left(const Placed& p);
+constexpr double kNoFuelSeconds = 1e9;              // fuel_left of a generator that needs none (the Compact Reactor)
 struct PortSeen { uint8_t* mated; uintptr_t net; Vec3 at; };
 struct StoreSeen { uintptr_t net; double* content; };
 // 1 electric port, 2 battery holder (stock or AnyBattery pack), 0 anything else; cached per definition.
@@ -1620,7 +1656,11 @@ const Placed* placed_by(int32_t vehicle, int32_t component) {
     for (const auto& p : T.placed) if (p.vehicle == vehicle && p.component == component) return &p;
     return nullptr;
 }
-double fuel_left(const Placed& p) { auto it = T.world.fuel.find(p.key); return it == T.world.fuel.end() ? 0 : it->second; }
+double fuel_left(const Placed& p) {
+    if (p.def && p.def->kind == L::PartKind::Generator && L::needs_no_fuel(p.def->fuel)) return kNoFuelSeconds;   // APOC_VAULT: the Compact Reactor
+    auto it = T.world.fuel.find(p.key);
+    return it == T.world.fuel.end() ? 0 : it->second;
+}
 L::Power need_of(const Placed& p) { return L::power_need(*p.def, p.furn); }
 // A generator with fuel within 25 m: the 0.1.4 rule, kept for when the electric read fails (mode=radius).
 bool radius_powered(const Placed& p) {
@@ -1895,6 +1935,21 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
     }
     s.tabs.push_back(std::move(learn));
 
+    // APOC_VAULT: a carried strongbox opens here with its key.
+    L::Tab vault{"Vault", {}};
+    for (const auto& c : carry) {
+        int b = L::vault_of_case(c.def_id);
+        if (b < 0) continue;
+        bool key = L::count_of(have, L::kVaultKeys[b]) > 0;
+        auto it = T.world.vaults.find(b);
+        bool opened = it != T.world.vaults.end() && it->second.state == L::kVaultOpened;
+        vault.rows.push_back({"Open " + name_of(c.def_id), opened ? std::string("This bunker's vault was opened already: the box is empty.")
+                                                                  : key ? "Uses the strongbox and its key: the vault loot goes into your inventory."
+                                                                        : "Needs the " + name_of(L::kVaultKeys[b]) + " (its bunker's guardian carries it).",
+                              "Open", L::Act::OpenVault, c.id, 0, key && !opened, c.def_id});
+    }
+    if (!vault.rows.empty()) s.tabs.push_back(std::move(vault));
+
     // Jobs: timed crafts in progress for this player.
     L::Tab jobs{"Jobs", {}};
     for (const auto& j : T.jobs) {
@@ -1908,7 +1963,7 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
     // Power and fuel: generators, forges and stoves near you.
     L::Tab power{"Fuel", {}};
     for (const auto& p : T.placed) {
-        bool fuels = p.def->kind == L::PartKind::Generator || (L::is_bench(p.def) && need_of(p) == L::Power::Fuel);
+        bool fuels = (p.def->kind == L::PartKind::Generator && !L::needs_no_fuel(p.def->fuel)) || (L::is_bench(p.def) && need_of(p) == L::Power::Fuel);
         if (!fuels || dist2(p.at, at) > 6 * 6) continue;
         std::string fuel_id;
         for (const auto& h : have) {
@@ -2065,9 +2120,12 @@ L::Screen build_panel(uint8_t* scene, uint8_t* peer, int32_t peer_id, const Plac
         s.tabs.push_back(std::move(rec));
         s.footer = std::string(L::kBenchNames[int(b)]) + ": " + std::to_string(locked) + " recipes still locked. Use key or Esc closes, K opens the Workshop.";
     } else if (p.def->kind == L::PartKind::Generator) {
-        info(left > 0 ? "Running: " + minutes(left) + " of run time left" : std::string("Stopped: out of fuel"),
-             std::string(p.def->text) + " Heard from about " + std::to_string(int(L::generator_noise(p.def->fuel))) + " m.");
-        fuel_row(true);
+        if (L::needs_no_fuel(p.def->fuel)) info("Running: the core needs no fuel", std::string(p.def->text) + " Heard from about " + std::to_string(int(L::generator_noise(p.def->fuel))) + " m.");
+        else {
+            info(left > 0 ? "Running: " + minutes(left) + " of run time left" : std::string("Stopped: out of fuel"),
+                 std::string(p.def->text) + " Heard from about " + std::to_string(int(L::generator_noise(p.def->fuel))) + " m.");
+            fuel_row(true);
+        }
         std::string fed;
         const PowerInfo* mine = power_of(p);
         bool cabled = T.cable_mode && mine && mine->cabled;
@@ -2181,6 +2239,34 @@ void craft(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) 
     }
     log(0, "APOC_CRAFT peer=%d recipe=%s count=%d timed=%d mastery=%d menu=%d bench=%d slot_takes=%d", peer_id, r.id.c_str(), r.count, r.seconds > 0 ? 1 : 0, mastery,
         menu ? 1 : 0, bench ? 1 : 0, int(from_slots.size()));
+}
+
+// APOC_VAULT: opens a carried strongbox with its key (both used up); the vault loot goes into the inventory (the
+// rest drops in front). Once per bunker: the world file's vault line says opened from then on.
+void open_vault(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
+    uint8_t* inventory = peer_inventory(peer);
+    std::vector<Carried> carry = carried(inventory);
+    const Carried* box = nullptr;
+    for (const auto& x : carry) if (x.id == q.a && L::vault_of_case(x.def_id) >= 0) box = &x;
+    if (!box) return;
+    int b = L::vault_of_case(box->def_id);
+    L::VaultState& v = T.world.vaults[b];
+    if (v.state == L::kVaultOpened) { toast(peer_id, "This bunker's vault was opened already: the strongbox is empty."); return; }
+    const Carried* key = nullptr;
+    for (const auto& x : carry) if (x.def_id == L::kVaultKeys[b]) key = &x;
+    if (!key) { toast(peer_id, "You need the " + name_of(L::kVaultKeys[b]) + "."); return; }
+    if (!take_items(inventory, carry, {{box->id, 1}, {key->id, 1}})) { toast(peer_id, "Couldn't open the strongbox."); return; }
+    v.state = L::kVaultOpened;
+    T.dirty = true;
+    save_world();
+    int completed = std::max(0, rd<int32_t>(scene + off::server_dungeons, off::dungeons_completed));
+    std::string got;
+    for (const auto& st : L::vault_loot(b, roll(), completed)) {
+        Given g = give_to(scene, st.id, st.count, in_front(peer, q.yaw), peer);
+        if (g.made > 0) got += (got.empty() ? "" : ", ") + std::to_string(g.made) + " " + name_of(st.id);
+    }
+    toast(peer_id, std::string(L::kBunkerThemes[b]) + " vault opened: " + got);
+    log(0, "APOC_VAULT opened bunker=%d peer=%d loot=%s", b, peer_id, got.c_str());
 }
 
 void study(uint8_t* scene, uint8_t* peer, int32_t peer_id) {
@@ -2390,6 +2476,7 @@ void run_request(uint8_t* scene, int32_t peer_id, const L::Request& q) {
     switch (q.act) {
         case L::Act::Craft: craft(scene, peer, peer_id, q); break;
         case L::Act::Study: study(scene, peer, peer_id); break;
+        case L::Act::OpenVault: open_vault(scene, peer, peer_id, q); break;
         case L::Act::Scrap: scrap(scene, peer, peer_id, q); break;
         case L::Act::Fuel: fuel(scene, peer, peer_id, q); break;
         case L::Act::Plant: plant(scene, peer, peer_id, q); break;
@@ -2769,28 +2856,29 @@ void hk_ammo_init(uint8_t* item) {
     set_count(item, off::ammo_count, n);
 }
 
-// Bunker rooms: extra loot on top of the game's (bunker-only materials and blueprints), about 1 in 15 a vault.
+// Bunker rooms: extra loot on top of the game's (bunker-only materials and blueprints), about 1 in 15 a richer cache.
 void hk_loot(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* level) {
     reinterpret_cast<generate_loot_t>(h_loot.original)(tile, scene, at, level);
     if (!g_ready || g_stop || !T.loaded || !T.defs_scanned || scene != T.scene || !at || !T.world.overhaul) return;
     APOC_TRY {
         uint64_t r = roll();
         int depth = level ? std::max(0, *level) : 0;
-        bool vault = L::unit(L::mix(r ^ 11)) < 1.0 / 15;
+        bool cache = L::unit(L::mix(r ^ 11)) < 1.0 / 15;   // a rare richer spot (the real vaults: APOC_VAULT, hk_populate)
         Vec3 p{at->t[0], at->t[1] + 0.6, at->t[2]};
         int n = 0;
-        for (const auto& st : L::bunker_bonus(r, depth, vault)) n += give(scene, st.id, st.count, p);
+        for (const auto& st : L::bunker_bonus(r, depth, cache)) n += give(scene, st.id, st.count, p);
         static int logs = 10;
-        if (logs-- > 0 && n) log(0, "APOC_BUNKER depth=%d vault=%d items=%d at=(%.0f, %.0f, %.0f)", depth, vault ? 1 : 0, n, p.x, p.y, p.z);
+        if (logs-- > 0 && n) log(0, "APOC_BUNKER depth=%d cache=%d items=%d at=(%.0f, %.0f, %.0f)", depth, cache ? 1 : 0, n, p.x, p.y, p.z);
     } APOC_EXCEPT { log(2, "APOC_BUNKER ok=0 reason=native_exception"); }
 }
 
 
-// Bunker bosses (APOC_BOSSES, off while L::kBossesEnabled is false: the hook is not even installed). After the game
-// fills a bunker layer (server_scene.dungeon.populate, once per layer as it first streams in), place this layer's
-// bosses from L::boss_plan: the final boss in the room whose tile has the button_destruct entity, the minis in
-// random other rooms with creature spots. Layers already populated in a save are not populated again, so a bunker
-// already visited keeps no bosses (likely). Abilities (plating, summon, enrage...) are phase 2, after approval.
+// Bunker layers (APOC_VAULT, APOC_BOSSES). After the game fills a bunker layer (server_scene.dungeon.populate, once
+// per layer as it first streams in): extra zombies (harder layers), the end layer's vault, and, only while
+// L::kBossesEnabled (no boss zombie definitions exist before that), this layer's bosses from L::boss_plan: the final
+// boss in the room whose tile has the button_destruct entity, the minis in random other rooms with creature spots.
+// Layers already populated in a save are not populated again, so a bunker already visited keeps no bosses (likely).
+// Abilities (plating, summon, enrage...) are phase 2, after approval.
 Mat34 compose(const Mat34& a, const Mat34& b) {
     auto rot = [&](const double v[3], double out[3]) { for (int i = 0; i < 3; ++i) out[i] = a.v0[i] * v[0] + a.v1[i] * v[1] + a.v2[i] * v[2]; };
     Mat34 r{};
@@ -2809,32 +2897,44 @@ bool tiledef_has_entity(const uint8_t* def, const char* type) {
     }
     return false;
 }
-bool boss_spawn(uint8_t* scene, uint8_t* dungeon, const BossRoom& room, const L::BossDef& b, int completed) {
-    const uint8_t* def = find_zombie_def(scene + off::server_zombie_defs, b.id);
-    if (!def || !create_zombie || !room.tile || !room.def) return false;
+// The world transform of a room's creature spot `k` (round robin over the tile definition's spots; the tile's own
+// origin, 1 m up, when it has none).
+Mat34 room_spot(uint8_t* dungeon, const BossRoom& room, int k) {
     anymaker::gc_vector_raw spots; std::memcpy(&spots, room.def + off::tiledef_creatures, sizeof spots);
     Mat34 local{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 1, 0}};
-    if (spots.count > 0 && spots.element_size == 96 && spots.buffer && spots.capacity >= spots.count && anymaker::readable(spots.buffer, size_t(spots.capacity) * 96))
-        std::memcpy(&local, spots.buffer + size_t(int64_t(spots.offset) % spots.capacity) * 96, sizeof local);
+    if (spots.count > 0 && spots.element_size == 96 && spots.buffer && spots.capacity >= spots.count && anymaker::readable(spots.buffer, size_t(spots.capacity) * 96)) {
+        int i = ((k % spots.count) + spots.count) % spots.count;
+        std::memcpy(&local, spots.buffer + size_t((int64_t(spots.offset) + i) % spots.capacity) * 96, sizeof local);
+    }
     Mat34 d, t;
     std::memcpy(&d, dungeon + off::dungeon_transform, sizeof d);
     std::memcpy(&t, room.tile + off::tile_transform, sizeof t);
     Mat34 at = compose(compose(d, t), local);
     at.t[1] += 0.3;
+    return at;
+}
+int room_spot_count(const BossRoom& room) {
+    anymaker::gc_vector_raw spots; std::memcpy(&spots, room.def + off::tiledef_creatures, sizeof spots);
+    return spots.count > 0 && spots.count < 4096 ? spots.count : 0;
+}
+uint8_t* spawn_kind(uint8_t* scene, uint8_t* dungeon, const BossRoom& room, int spot, const char* id) {
+    const uint8_t* def = find_zombie_def(scene + off::server_zombie_defs, id);
+    if (!def || !create_zombie || !room.tile || !room.def) return nullptr;
+    Mat34 at = room_spot(dungeon, room, spot);
     uint8_t* z = nullptr;
     create_zombie(&z, scene + off::server_actors, scene, def, &at);
+    return z;
+}
+bool boss_spawn(uint8_t* scene, uint8_t* dungeon, const BossRoom& room, const L::BossDef& b, int completed) {
+    uint8_t* z = spawn_kind(scene, dungeon, room, 0, b.id);
+    Mat34 at = room.tile && room.def ? room_spot(dungeon, room, 0) : Mat34{};
     log(z ? 0 : 1, "APOC_BOSS spawned=%d id=%s progress=%.2f at=(%.0f, %.0f, %.0f)", z ? 1 : 0, b.id, L::boss_progress(completed), at.t[0], at.t[1], at.t[2]);
     return z != nullptr;
 }
-void boss_populate(uint8_t* dungeon, uint8_t* scene, int bunker, int layer) {
-    anymaker::gc_vector_raw layers; std::memcpy(&layers, dungeon + off::dungeon_layers, sizeof layers);
-    if (layers.count <= 0 || layers.count > 64 || layer < 0 || layer >= layers.count) return;
-    int completed = std::max(0, rd<int32_t>(scene + off::server_dungeons, off::dungeons_completed));
-    uint64_t seed = L::mix(uint64_t(uint32_t(rd<int32_t>(scene, off::server_world_seed))) * 31 + uint64_t(bunker) + 1);
-    L::BossPlan plan = L::boss_plan(seed, layers.count);
-    if (layer != plan.final_layer && layer != plan.mini_a_layer && layer != plan.mini_b_layer) return;
+// The rooms of one layer that have creature spots (or the self-destruct button); `button` its index or -1.
+std::vector<BossRoom> layer_rooms(uint8_t* dungeon, int layer, int& button) {
     std::vector<BossRoom> rooms;
-    int button = -1;
+    button = -1;
     vehicle_reads::for_each_ref(dungeon + off::dungeon_tiles, 4096, [&](uint8_t* tile) {
         if (!anymaker::readable(tile, 320) || rd<int32_t>(tile, off::tile_layer) != layer) return true;
         const uint8_t* def = rd<const uint8_t*>(tile, off::tile_definition);
@@ -2845,7 +2945,12 @@ void boss_populate(uint8_t* dungeon, uint8_t* scene, int bunker, int layer) {
         if (r.button || spots.count > 0) rooms.push_back(r);
         return true;
     });
-    if (rooms.empty()) { log(1, "APOC_BOSS bunker=%d layer=%d rooms=0", bunker, layer); return; }
+    return rooms;
+}
+void boss_populate(uint8_t* dungeon, uint8_t* scene, int bunker, int layer, int layer_count, int completed, uint64_t seed,
+                   const std::vector<BossRoom>& rooms, int button) {
+    L::BossPlan plan = L::boss_plan(seed, layer_count);
+    if (layer != plan.final_layer && layer != plan.mini_a_layer && layer != plan.mini_b_layer) return;
     int final_room = -1, a_room = -1;
     if (layer == plan.final_layer) {
         final_room = button >= 0 ? button : int(rooms.size()) - 1;
@@ -2859,13 +2964,96 @@ void boss_populate(uint8_t* dungeon, uint8_t* scene, int bunker, int layer) {
         int room = L::boss_pick_room(seed ^ 0xB, int(rooms.size()), std::max(final_room, button), a_room);
         if (const L::BossDef* m = L::bunker_boss(bunker, L::BossRole::MiniB); m && room >= 0) boss_spawn(scene, dungeon, rooms[room], *m, completed);
     }
-    log(0, "APOC_BOSS bunker=%d layer=%d/%d rooms=%d button_room=%d plan=(a=%d b=%d final=%d)", bunker, layer, layers.count, int(rooms.size()), button,
+    log(0, "APOC_BOSS bunker=%d layer=%d/%d rooms=%d button_room=%d plan=(a=%d b=%d final=%d)", bunker, layer, layer_count, int(rooms.size()), button,
         plan.mini_a_layer, plan.mini_b_layer, plan.final_layer);
 }
+// APOC_VAULT harder layers: extra zombies from kZombies, spread over the layer's rooms' creature spots.
+void layer_extras(uint8_t* dungeon, uint8_t* scene, int bunker, int layer, int layer_count, int completed, uint64_t seed, const std::vector<BossRoom>& rooms) {
+    int want = L::layer_extra_zombies(layer, layer_count, bunker, completed), made = 0;
+    for (int i = 0; i < want && !rooms.empty(); ++i) {
+        uint64_t r = L::mix(seed ^ (uint64_t(layer) << 32) ^ uint64_t(i + 1));
+        const BossRoom& room = rooms[size_t(r % rooms.size())];
+        const auto& z = L::kZombies[L::layer_zombie_pick(r, layer, layer_count, bunker)];
+        if (spawn_kind(scene, dungeon, room, int((r >> 20) % 64) + 1, z.id)) ++made;
+    }
+    log(made == want ? 0 : 1, "APOC_VAULT harder bunker=%d layer=%d/%d extra=%d/%d rooms=%d", bunker, layer, layer_count, made, want, int(rooms.size()));
+}
+// APOC_VAULT: the end layer gets its vault once per bunker: the strongbox on a creature spot of a seeded room
+// other than the self-destruct room, and its sentry beside it. Recorded in the world file first (once only).
+void vault_place(uint8_t* dungeon, uint8_t* scene, int bunker, uint64_t seed, const std::vector<BossRoom>& rooms, int button) {
+    L::VaultState& v = T.world.vaults[bunker];
+    if (v.state != L::kVaultNone) { log(0, "APOC_VAULT bunker=%d already state=%d key=%d", bunker, v.state, v.key ? 1 : 0); return; }
+    int r = L::vault_pick_room(seed, int(rooms.size()), button);
+    if (r < 0) { log(1, "APOC_VAULT bunker=%d placed=0 reason=no_rooms", bunker); return; }
+    const BossRoom& room = rooms[size_t(r)];
+    int spots = room_spot_count(room);
+    Mat34 at = room_spot(dungeon, room, spots > 1 ? spots - 1 : 0);
+    Vec3 p{at.t[0], at.t[1] + 0.3, at.t[2]};
+    int n = give(scene, L::kVaultCases[bunker], 1, p);
+    if (n <= 0) { log(1, "APOC_VAULT bunker=%d placed=0 reason=no_strongbox_item", bunker); return; }
+    v.state = L::kVaultSealed; v.x = p.x; v.y = p.y; v.z = p.z;
+    T.dirty = true;
+    uint8_t* guard = spawn_kind(scene, dungeon, room, 0, L::kVaultGuards[bunker].id);
+    log(0, "APOC_VAULT bunker=%d placed=1 room=%d/%d button_room=%d sentry=%d key_from=%s at=(%.0f, %.0f, %.0f)", bunker, r, int(rooms.size()), button, guard ? 1 : 0,
+        L::vault_key_carrier(bunker, L::kBossesEnabled), p.x, p.y, p.z);
+}
+void bunker_populate(uint8_t* dungeon, uint8_t* scene, int dungeon_id, int layer) {
+    anymaker::gc_vector_raw layers; std::memcpy(&layers, dungeon + off::dungeon_layers, sizeof layers);
+    if (layers.count <= 0 || layers.count > 64 || layer < 0 || layer >= layers.count) return;
+    int bunker = L::bunker_index(dungeon_id);
+    int completed = std::max(0, rd<int32_t>(scene + off::server_dungeons, off::dungeons_completed));
+    uint64_t seed = L::mix(uint64_t(uint32_t(rd<int32_t>(scene, off::server_world_seed))) * 31 + uint64_t(bunker) + 1);
+    int button = -1;
+    std::vector<BossRoom> rooms = layer_rooms(dungeon, layer, button);
+    if (rooms.empty()) { log(1, "APOC_VAULT bunker=%d layer=%d rooms=0", bunker, layer); return; }
+    layer_extras(dungeon, scene, bunker, layer, layers.count, completed, seed, rooms);
+    if (layer == layers.count - 1) vault_place(dungeon, scene, bunker, seed, rooms, button);
+    if (L::kBossesEnabled) boss_populate(dungeon, scene, bunker, layer, layers.count, completed, seed, rooms, button);
+}
+// Bunker layers (APOC_VAULT, and APOC_BOSSES while L::kBossesEnabled): after the game fills a layer
+// (server_scene.dungeon.populate, once per layer as it first streams in) add the harder layer's extra zombies, the
+// end layer's vault, and the bosses. Layers already populated in a save are not populated again (likely), so a
+// bunker whose end layer was visited before this build gets no vault.
 void hk_populate(uint8_t* dungeon, uint8_t* scene, const int32_t* dungeon_id, const int32_t* layer) {
     reinterpret_cast<dungeon_populate_t>(h_populate.original)(dungeon, scene, dungeon_id, layer);
-    if (!L::kBossesEnabled || !g_ready || g_stop || !T.loaded || !T.defs_scanned || scene != T.scene || !dungeon || !layer) return;
-    APOC_TRY { boss_populate(dungeon, scene, dungeon_id ? *dungeon_id : 0, *layer); } APOC_EXCEPT { log(2, "APOC_BOSS ok=0 reason=native_exception"); }
+    if (!g_ready || g_stop || !T.loaded || !T.defs_scanned || scene != T.scene || !dungeon || !layer || !T.world.overhaul) return;
+    APOC_TRY { bunker_populate(dungeon, scene, dungeon_id ? *dungeon_id : 0, *layer); } APOC_EXCEPT { log(2, "APOC_VAULT ok=0 reason=native_exception"); }
+}
+
+// APOC_VAULT deaths: server_scene.actor_zombie.damage (AnyCareer hooks the same call; the hooks chain), a death when
+// a hit takes the zombie's blood from above zero to zero (AnyCareer's kill test). The key carrier drops its bunker's
+// vault key (once), a boss its kBosses drops (APOC_BOSSES, while L::kBossesEnabled).
+double zombie_blood(const uint8_t* z) { return z && anymaker::readable(z + off::actor_blood, 8) ? rd<double>(z, off::actor_blood) : 0; }
+void on_zombie_death(uint8_t* zombie, uint8_t* scene) {
+    if (!anymaker::readable(zombie, off::zombie_definition + 8) || !anymaker::readable(zombie + off::server_actor_position, sizeof(Vec3))) return;
+    const uint8_t* def = rd<const uint8_t*>(zombie, off::zombie_definition);
+    if (!def || !anymaker::readable(def, 32)) return;
+    std::string id = read_string(def);
+    if (id.rfind("apoc_", 0) != 0) return;
+    Vec3 at = rd<Vec3>(zombie, off::server_actor_position);
+    at.y += 0.6;
+    int b = L::vault_key_of_death(id, L::kBossesEnabled);
+    if (b >= 0) {
+        L::VaultState& v = T.world.vaults[b];
+        if (!v.key && v.state != L::kVaultOpened) {
+            int n = give(scene, L::kVaultKeys[b], 1, at);
+            if (n > 0) { v.key = true; T.dirty = true; }
+            log(n > 0 ? 0 : 1, "APOC_VAULT key bunker=%d from=%s dropped=%d at=(%.0f, %.0f, %.0f)", b, id.c_str(), n, at.x, at.y, at.z);
+        }
+    }
+    if (L::kBossesEnabled)
+        if (const L::BossDef* bd = L::boss(id)) {
+            int n = 0;
+            for (const auto& d : bd->drops) if (d.id) n += give(scene, d.id, L::boss_drop_count(d, roll()), at);
+            log(0, "APOC_BOSS died id=%s drops=%d at=(%.0f, %.0f, %.0f)", id.c_str(), n, at.x, at.y, at.z);
+        }
+}
+void hk_zombie_damage(uint8_t* zombie, uint8_t* scene, const double* amount, const double* extra, const uint8_t* src) {
+    bool watch = zombie && scene && !g_stop && g_ready && T.loaded && T.defs_scanned && scene == T.scene;
+    double before = watch ? zombie_blood(zombie) : 0;
+    reinterpret_cast<zombie_damage_t>(h_zombie_damage.original)(zombie, scene, amount, extra, src);
+    if (!watch || before <= 0) return;
+    APOC_TRY { if (zombie_blood(zombie) <= 0) on_zombie_death(zombie, scene); } APOC_EXCEPT { log(2, "APOC_VAULT death ok=0 reason=native_exception"); }
 }
 
 // ================================================================== felled trees (vegetation hooks, every PC)
@@ -3849,6 +4037,7 @@ void remove_hooks() {
     h_veg_server.remove((void*)&hk_veg_server);
     h_loot.remove((void*)&hk_loot);
     h_populate.remove((void*)&hk_populate);
+    h_zombie_damage.remove((void*)&hk_zombie_damage);
     h_melee.remove((void*)&hk_melee);
     h_ammo_init.remove((void*)&hk_ammo_init);
     h_zombie_add.remove((void*)&hk_zombie_add);
@@ -3948,10 +4137,15 @@ void install() {
             bool ok = c && h_loot.install(c, (void*)&hk_loot);
             log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
         }
-        if (L::kBossesEnabled) {   // APOC_BOSSES: not installed until Nate approves the boss looks
+        {   // APOC_VAULT: harder layers and the vaults (and the bosses while L::kBossesEnabled), each layer once
             void** c = route::cell(bind::dungeon_populate);
             bool ok = c && create_zombie && h_populate.install(c, (void*)&hk_populate);
-            log(ok ? 0 : 1, "APOC_HOOK bunker_bosses=%d", ok ? 1 : 0);
+            log(ok ? 0 : 1, "APOC_HOOK bunker_layers=%d bosses=%d", ok ? 1 : 0, L::kBossesEnabled ? 1 : 0);
+        }
+        {   // APOC_VAULT: zombie deaths (vault keys; boss drops while L::kBossesEnabled). Optional: without it no key drops.
+            void** c = route::cell(bind::zombie_damage);
+            bool ok = c && h_zombie_damage.install(c, (void*)&hk_zombie_damage);
+            log(ok ? 0 : 1, "APOC_HOOK zombie_deaths=%d", ok ? 1 : 0);
         }
         melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
         pose::install();    // client held poses: each tool and weapon its own hold and swing (every PC)

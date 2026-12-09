@@ -33,6 +33,8 @@ int main() {
     for (const auto& t : kTools) CHECK(ids.insert(t.id).second);
     for (const auto& g : kGuns) CHECK(ids.insert(g.id).second);
     for (const auto& p : kParts) { CHECK(ids.insert(p.id).second); CHECK(p.cells[0] > 0 && p.cells[1] > 0 && p.cells[2] > 0); }
+    for (const auto& x : kExtraItems) { CHECK(ids.insert(x.id).second); CHECK(std::string(x.id).rfind("apoc_", 0) == 0 && x.stack >= 1); }
+    for (const char* x : kStockOutputs) { CHECK(std::string(x).rfind("apoc_", 0) != 0); ids.insert(x); }
     CHECK(material("apoc_steel") && !material("nope"));
     CHECK(part_def("apoc_bench_forge") && is_bench(part_def("apoc_bench_forge")) && !is_bench(part_def("apoc_wall_wood")));
     // Every bench kind but Hand has a part.
@@ -836,7 +838,7 @@ int main() {
         }
         CHECK(bunker_boss(4, BossRole::Final) == bunker_boss(1, BossRole::Final) && boss("apoc_boss_colonel") && !boss("apoc_armoured"));
         CHECK(boss_progress(0) == 1.0 && boss_progress(2) > boss_progress(1) && boss_progress(9) == boss_progress(3));
-        for (const auto& m : kBossMaterials) { CHECK(!material(m.id)); CHECK(ids.insert(m.id).second); }   // proposed, not shipped
+        for (const auto& m : kBossMaterials) { const Material* mm = material(m.id); CHECK(mm && mm->kind == MatKind::Bunker && mm->spawn == 0); }   // shipped (APOC_VAULT), never world loot
         CHECK(sizeof(kBossMaterials) / sizeof(kBossMaterials[0]) >= 4);
         // plating: guns mostly soak, melee breaks it, explosions ignore it, acid and falls pass
         double pool = 10;
@@ -862,6 +864,87 @@ int main() {
         CHECK(boss_pick_room(5, 1, 0) == -1 && boss_pick_room(5, 2, 0) == 1 && boss_pick_room(5, 3, 0, 1) == 2 && boss_pick_room(5, 0) == -1);
         for (uint64_t s = 0; s < 200; ++s) { int r = boss_pick_room(s, 5, 2); CHECK(r >= 0 && r < 5 && r != 2); }
     }
+    {   // APOC_VAULT: materials, recipes, vaults, keys, harder layers
+        for (const char* id : {"apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator", "apoc_reactor_core"}) {
+            const Material* m = material(id);
+            CHECK(m && m->kind == MatKind::Bunker && m->spawn == 0 && boss_material(id));
+            bool used = false;
+            for (const auto& r : own_recipes()) for (const auto& in : r.inputs) if (in.id == id) used = true;
+            CHECK(used);   // each one unlocks something
+        }
+        const PartDef* reactor = part_def("apoc_gen_reactor");
+        CHECK(reactor && reactor->kind == PartKind::Generator && needs_no_fuel(reactor->fuel) && generator_watts(reactor->fuel) > generator_watts(Fuel::Diesel));
+        CHECK(fuel_seconds("apoc_coal", Fuel::Core) == 0 && fuel_seconds("apoc_diesel", Fuel::Core) == 0 && !needs_no_fuel(Fuel::Diesel));
+        CHECK(generator_noise(Fuel::Core) < generator_noise(Fuel::Diesel) && port_types(*reactor) == kPortElectric && takes_power_cable(*reactor));
+        CHECK(stock_output("military_plate_vest") && !stock_output("apoc_steel"));
+        for (const auto& r : own_recipes()) if (r.output == "military_plate_vest") CHECK(r.kind == OutKind::Item && r.bench == Bench::FabLab);
+        // keys, cases, sentries: one each per bunker, all items exist
+        for (int b = 0; b < kBunkerCount; ++b) {
+            CHECK(extra_item(kVaultKeys[b]) && std::string(extra_item(kVaultKeys[b])->template_class) == "keycard" && !extra_item(kVaultKeys[b])->look);
+            CHECK(extra_item(kVaultCases[b]) && std::string(extra_item(kVaultCases[b])->template_class) == "ammo_box" && extra_item(kVaultCases[b])->look);
+            CHECK(vault_of_key(kVaultKeys[b]) == b && vault_of_case(kVaultCases[b]) == b && vault_of_guard(kVaultGuards[b].id) == b);
+            CHECK(vault_key_of_death(kVaultGuards[b].id, false) == b && vault_key_of_death(kVaultGuards[b].id, true) == -1);
+            CHECK(vault_key_of_death(bunker_boss(b, BossRole::Final)->id, true) == b && vault_key_of_death(bunker_boss(b, BossRole::Final)->id, false) == -1);
+            CHECK(vault_key_of_death(bunker_boss(b, BossRole::MiniA)->id, true) == -1);
+            if (b > 0) CHECK(kVaultGuards[b].health > kVaultGuards[b - 1].health && kVaultGuards[b].damage > kVaultGuards[b - 1].damage);
+            for (const auto& z : kZombies) CHECK(std::string(z.id) != kVaultGuards[b].id);   // never in the natural pools
+            // the loot: rich, its own material most, every id real
+            for (uint64_t s = 1; s < 50; ++s) {
+                auto loot = vault_loot(b, s * 977, int(s % 4));
+                int bp = 0, own = 0;
+                static const char* const mats[] = {"apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator"};
+                for (const auto& st : loot) {
+                    CHECK(st.count > 0 && ids.count(st.id));
+                    if (st.id == "apoc_blueprint") bp += st.count;
+                    if (st.id == mats[b]) own += st.count;
+                }
+                CHECK(bp >= 3 && own >= 3);
+            }
+        }
+        bool core = false;
+        for (const auto& st : vault_loot(2, 5, 0)) if (st.id == "apoc_reactor_core") core = true;
+        CHECK(core);
+        for (const auto& st : vault_loot(0, 5, 0)) CHECK(st.id != "apoc_reactor_core");
+        CHECK(vault_of_key("keycard") == -1 && vault_of_case("apoc_steel") == -1 && bunker_index(-1) == 2 && bunker_index(4) == 1);
+        // the vault room: never the button room when another exists
+        for (uint64_t s = 0; s < 200; ++s) { int r = vault_pick_room(s, 4, 1); CHECK(r >= 0 && r < 4 && r != 1); }
+        CHECK(vault_pick_room(3, 1, 0) == 0 && vault_pick_room(3, 0, -1) == -1 && vault_pick_room(3, 1, -1) == 0);
+        // save and load
+        WorldState w;
+        w.vaults[0] = {kVaultSealed, false, 1.5, -2.25, 300.0};
+        w.vaults[2] = {kVaultOpened, true, 0, 0, 0};
+        WorldState r = load_text(save_text(w));
+        CHECK(r.vaults.size() == 2 && r.vaults[0].state == kVaultSealed && !r.vaults[0].key && std::fabs(r.vaults[0].z - 300.0) < 1e-6 && std::fabs(r.vaults[0].y + 2.25) < 1e-6);
+        CHECK(r.vaults[2].state == kVaultOpened && r.vaults[2].key);
+        CHECK(load_text("vault 7 1 0 0 0 0\nvault 1 9 1 0 0 0\n").vaults.size() == 1 && load_text("vault 1 9 1 0 0 0\n").vaults[1].state == kVaultOpened);
+        // harder layers: more on deeper layers, more in later bunkers and after completions, capped; tougher kinds deeper
+        for (int layers = 1; layers <= 6; ++layers)
+            for (int b = 0; b < kBunkerCount; ++b)
+                for (int l = 0; l < layers; ++l) {
+                    int n = layer_extra_zombies(l, layers, b, 0);
+                    CHECK(n >= 1 && n <= kMaxLayerExtras);
+                    if (l > 0) CHECK(n >= layer_extra_zombies(l - 1, layers, b, 0));
+                    if (b > 0) CHECK(n >= layer_extra_zombies(l, layers, b - 1, 0));
+                    CHECK(layer_extra_zombies(l, layers, b, 3) >= n);
+                }
+        CHECK(layer_extra_zombies(5, 6, 0, 0) > layer_extra_zombies(0, 6, 0, 0) && layer_extra_zombies(5, 6, 2, 0) > layer_extra_zombies(5, 6, 0, 0));
+        CHECK(layer_extra_zombies(9, 6, 0, 0) == 0 && layer_extra_zombies(0, 0, 0, 0) == 0);
+        for (int b = 0; b < kBunkerCount; ++b) {
+            double shallow = 0, deep = 0;
+            int theme_deep = 0;
+            for (uint64_t s = 0; s < 4000; ++s) {
+                int i = layer_zombie_pick(s, 0, 5, b), j = layer_zombie_pick(s, 4, 5, b);
+                CHECK(i >= 0 && i < kZombieCount && j >= 0 && j < kZombieCount);
+                shallow += zombie_toughness(kZombies[i]); deep += zombie_toughness(kZombies[j]);
+                if (theme_kind(b, kZombies[j].id)) ++theme_deep;
+            }
+            CHECK(deep > shallow * 1.2);
+            CHECK(theme_deep > 1000);
+        }
+        // the Workshop act survives the wire
+        Request q; q.act = Act::OpenVault; q.a = 77;
+        Request back; CHECK(decode_request(encode_request(q), back) && back.act == Act::OpenVault && back.a == 77);
+    }
     std::printf("anyapocalypse_logic: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     {   // item looks: mesh, hidden dynamic meshes, floor box; every item has a picked design
         const double lo[3] = {-0.1, 0, -0.05}, hi[3] = {0.1, 0.2, 0.05};
@@ -874,7 +957,20 @@ int main() {
         for (const auto& m : kMaterials) has(m.id);
         for (const auto& t : kTools) has(t.id);
         for (const auto& g : kGuns) has(g.id);
+        for (const auto& x : kExtraItems) if (x.look) has(x.id);
         CHECK(looked == total);
+        // APOC_VAULT looks: both designs for each new material, the serum and the strongboxes; design A ships until Nate picks.
+        for (const char* id : {"apoc_mutagen_gland", "apoc_composite_plate", "apoc_servo_actuator", "apoc_reactor_core", "apoc_antiviral_serum",
+                               "apoc_vault_case_0", "apoc_vault_case_1", "apoc_vault_case_2"}) {
+            for (int v = 0; v < 2; ++v) { anylaser::MeshBuilder mb; CHECK(anyapocalypse::looks::build(mb, id, v) && !mb.verts.empty()); }
+            CHECK(anyapocalypse::looks::picked(id) == 0);
+        }
+        for (int v = 0; v < 2; ++v) {
+            anylaser::MeshBuilder mb;
+            const PartDef* r = part_def("apoc_gen_reactor");
+            CHECK(r && anyapocalypse::looks::build_bench(mb, r->id, v, {r->cells[0] / 12.0, r->cells[1] / 12.0, r->cells[2] / 12.0}));
+        }
+        CHECK(anyapocalypse::looks::picked_bench("apoc_gen_reactor") == 0);
         std::printf("looks %d/%d\n", looked, total);
     }
     return failures ? 1 : 0;

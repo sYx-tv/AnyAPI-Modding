@@ -287,6 +287,132 @@ inline void power_cell(Kit& k, int v) {
     if (v == 0) { k.tube({0, 0, 0}, {0, 0.2, 0}, 0.045, 0.045, olive, 16); k.tube({0, 0.2, 0}, {0, 0.215, 0}, 0.02, 0.02, steel, 10); k.tube({0, 0.08, 0}, {0, 0.12, 0}, 0.046, 0.046, yellow, 16); }
     else { k.box({-0.08, 0, -0.05}, {0.08, 0.14, 0.05}, dark); k.box({-0.06, 0.14, -0.02}, {-0.03, 0.16, 0.02}, red); k.box({0.03, 0.14, -0.02}, {0.06, 0.16, 0.02}, black); k.box({-0.07, 0.04, 0.05}, {0.07, 0.09, 0.052}, cyan); }
 }
+// APOC_VAULT: the four bunker-only materials, the Antiviral Serum and the vault strongboxes (two designs each,
+// design A ships until Nate picks).
+inline void mutagen_gland(Kit& k, int v) {
+    using namespace col;
+    const C flesh = rgb(176, 92, 120), vein = rgb(110, 30, 70), ooze = rgb(150, 230, 70);
+    if (v == 0) {   // A: a specimen canister: steel ends and ribs, green culture fluid behind the glass bands, the gland on the lid
+        k.tube({0, 0, 0}, {0, 0.016, 0}, 0.064, 0.064, steel, 18);
+        k.tube({0, 0.016, 0}, {0, 0.14, 0}, 0.058, 0.058, ooze, 18);
+        for (int i = 0; i < 4; ++i) { double a = i * MeshBuilder::kPi / 2 + 0.3; k.rod({0.06 * std::cos(a), 0.016, 0.06 * std::sin(a)}, {0.06 * std::cos(a), 0.14, 0.06 * std::sin(a)}, 0.007, steel, 8); }
+        k.tube({0, 0.14, 0}, {0, 0.158, 0}, 0.064, 0.064, steel, 18);
+        k.blob({0, 0.172, 0}, {0.034, 0.018, 0.03}, flesh, 0.3, 21, 10);
+        k.box({0.045, 0.05, 0.038}, {0.05, 0.1, 0.044}, yellow);
+    } else {        // B: the raw gland on a steel tray: a lumpy organ, veins, a green ooze spot
+        k.box({-0.13, 0, -0.09}, {0.13, 0.01, 0.09}, steel);
+        k.box({-0.13, 0.01, -0.09}, {0.13, 0.02, -0.082}, steel); k.box({-0.13, 0.01, 0.082}, {0.13, 0.02, 0.09}, steel);
+        k.blob({-0.01, 0.045, 0}, {0.085, 0.04, 0.06}, flesh, 0.3, 22, 14);
+        k.blob({0.07, 0.035, 0.03}, {0.035, 0.03, 0.03}, shade(flesh, 0.85), 0.3, 23, 10);
+        for (int i = 0; i < 3; ++i) k.tube({-0.06 + 0.04 * i, 0.07, -0.03}, {-0.03 + 0.04 * i, 0.06, 0.04}, 0.004, 0.003, vein, 6);
+        k.blob({-0.05, 0.08, 0.01}, {0.018, 0.008, 0.018}, ooze, 0, 1, 8);
+    }
+}
+inline void composite_plate(Kit& k, int v) {
+    using namespace col;
+    const C tan = rgb(178, 160, 120), edge = rgb(70, 66, 58);
+    if (v == 0) {   // A: two curved ceramic armour plates in a stack, rubber edging, a webbing strap
+        for (int i = 0; i < 2; ++i) {
+            double y = 0.012 + 0.026 * i;
+            for (int s = -2; s <= 2; ++s) {   // a gentle curve across z
+                double z = s * 0.032, lift = 0.006 * (4 - s * s) / 4.0;
+                k.obox({0, y + lift, z}, {1, 0, 0}, {0, 1, -0.12 * s}, {0.15, 0.01, 0.017}, i ? tan : shade(tan, 0.9));
+            }
+            k.box({-0.152, y - 0.01, -0.085}, {0.152, y + 0.012, -0.078}, edge); k.box({-0.152, y - 0.01, 0.078}, {0.152, y + 0.012, 0.085}, edge);
+        }
+        k.box({-0.02, 0.0, -0.09}, {0.02, 0.064, 0.09}, olive);
+    } else {        // B: a flat composite tile with a hex face (ceramic hex strike face on a dark backing)
+        k.box({-0.15, 0, -0.1}, {0.15, 0.018, 0.1}, rgb(48, 52, 44));
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 7; ++c) {
+                double x = -0.12 + c * 0.04 + (r % 2) * 0.02, z = -0.075 + r * 0.037;
+                if (x > 0.135) continue;
+                k.tube({x, 0.018, z}, {x, 0.03, z}, 0.019, 0.019, (r + c) % 3 ? tan : shade(tan, 0.88), 6);
+            }
+    }
+}
+inline void servo_actuator(Kit& k, int v) {
+    using namespace col;
+    const C yel = rgb(232, 176, 30);
+    if (v == 0) {   // A: a rotary servo: motor can, yellow gearbox, splined output shaft, cable pigtail
+        k.tube({-0.13, 0.05, 0}, {0.0, 0.05, 0}, 0.045, 0.045, dark, 18);
+        for (int i = 0; i < 5; ++i) k.tube({-0.12 + 0.022 * i, 0.05, 0}, {-0.112 + 0.022 * i, 0.05, 0}, 0.047, 0.047, black, 18);
+        k.box({0.0, 0.0, -0.055}, {0.09, 0.1, 0.055}, yel);
+        k.box({0.09, 0.02, -0.04}, {0.1, 0.08, 0.04}, shade(yel, 0.8));
+        k.tube({0.1, 0.05, 0}, {0.15, 0.05, 0}, 0.014, 0.014, steel, 10);
+        k.tube({0.13, 0.05, 0}, {0.15, 0.05, 0}, 0.017, 0.017, steel, 8);
+        k.tube({-0.13, 0.03, 0.02}, {-0.18, 0.006, 0.06}, 0.006, 0.006, black, 6);
+        k.box({-0.19, 0, 0.05}, {-0.17, 0.014, 0.075}, white);
+    } else {        // B: a linear actuator: barrel, chrome rod, clevis ends, side motor
+        k.tube({-0.16, 0.035, 0}, {0.05, 0.035, 0}, 0.028, 0.028, rgb(60, 64, 70), 16);
+        k.tube({0.05, 0.035, 0}, {0.15, 0.035, 0}, 0.012, 0.012, alu, 12);
+        for (double x : {-0.175, 0.165}) { k.box({x - 0.012, 0.02, -0.014}, {x + 0.012, 0.05, 0.014}, steel); k.tube({x, 0.035, -0.018}, {x, 0.035, 0.018}, 0.006, 0.006, black, 8); }
+        k.tube({-0.12, 0.035, 0.03}, {-0.12, 0.035, 0.095}, 0.025, 0.025, yel, 16);
+        k.box({-0.15, 0.008, 0.02}, {-0.09, 0.062, 0.04}, shade(yel, 0.8));
+    }
+}
+inline void reactor_core(Kit& k, int v) {
+    using namespace col;
+    const C glow = rgb(90, 240, 255), lead = rgb(80, 84, 92);
+    if (v == 0) {   // A: a shielded canister: steel can, three glowing window bands, hazard ring, carry handles
+        k.tube({0, 0, 0}, {0, 0.03, 0}, 0.085, 0.085, lead, 20);
+        k.tube({0, 0.03, 0}, {0, 0.23, 0}, 0.075, 0.075, steel, 20);
+        for (double y : {0.07, 0.12, 0.17}) k.tube({0, y, 0}, {0, y + 0.018, 0}, 0.077, 0.077, glow, 20);
+        k.tube({0, 0.205, 0}, {0, 0.222, 0}, 0.078, 0.078, yellow, 20);
+        k.tube({0, 0.23, 0}, {0, 0.26, 0}, 0.085, 0.07, lead, 20);
+        for (int s = -1; s <= 1; s += 2) { k.rod({s * 0.03, 0.26, 0}, {s * 0.03, 0.29, 0}, 0.007, steel, 8); }
+        k.rod({-0.03, 0.29, 0}, {0.03, 0.29, 0}, 0.007, steel, 8);
+    } else {        // B: the bare core: a glowing sphere held in a cage of four rods between two lead discs
+        k.tube({0, 0, 0}, {0, 0.03, 0}, 0.09, 0.09, lead, 20);
+        k.tube({0, 0.2, 0}, {0, 0.23, 0}, 0.09, 0.09, lead, 20);
+        k.blob({0, 0.115, 0}, {0.06, 0.06, 0.06}, glow, 0.05, 31, 14);
+        for (int i = 0; i < 4; ++i) { double a = i * MeshBuilder::kPi / 2 + 0.4; k.rod({0.075 * std::cos(a), 0.03, 0.075 * std::sin(a)}, {0.075 * std::cos(a), 0.2, 0.075 * std::sin(a)}, 0.008, steel, 8); }
+        k.box({-0.091, 0.008, -0.02}, {-0.089, 0.022, 0.02}, yellow);
+    }
+}
+inline void serum(Kit& k, int v) {
+    using namespace col;
+    const C fluid = rgb(140, 220, 80);
+    if (v == 0) {   // A: an autoinjector pen: grey body, fluid window, red safety cap, green tip
+        k.tube({-0.08, 0.016, 0}, {0.06, 0.016, 0}, 0.016, 0.016, rgb(200, 202, 206), 14);
+        k.tube({-0.02, 0.016, 0}, {0.03, 0.016, 0}, 0.0165, 0.0165, fluid, 14);
+        k.tube({0.06, 0.016, 0}, {0.085, 0.016, 0}, 0.0165, 0.0165, rgb(60, 170, 70), 14);
+        k.tube({-0.1, 0.016, 0}, {-0.08, 0.016, 0}, 0.012, 0.012, red, 12);
+        k.box({-0.07, 0.03, -0.006}, {-0.03, 0.033, 0.006}, yellow);
+    } else {        // B: three vials in a little foam tray
+        k.box({-0.07, 0, -0.03}, {0.07, 0.03, 0.03}, rgb(50, 52, 56));
+        for (int i = 0; i < 3; ++i) {
+            double x = -0.042 + 0.042 * i;
+            k.tube({x, 0.065, 0}, {x, 0.085, 0}, 0.012, 0.012, glass, 12);
+            k.tube({x, 0.02, 0}, {x, 0.065, 0}, 0.012, 0.012, fluid, 12);
+            k.tube({x, 0.085, 0}, {x, 0.097, 0}, 0.013, 0.013, i == 1 ? red : white, 12);
+        }
+    }
+}
+// The vault strongbox; the stripe colour tells the bunkers apart (0 Quarantine green, 1 Garrison orange, 2 Reactor cyan).
+inline void strongbox(Kit& k, int v, int bunker) {
+    using namespace col;
+    const C tint = bunker == 0 ? rgb(90, 200, 70) : bunker == 1 ? rgb(230, 120, 30) : rgb(60, 200, 230);
+    const C body = rgb(70, 74, 78), metal = rgb(140, 146, 152);
+    if (v == 0) {   // A: a steel strongbox: ribbed walls, a keycard slot with a red lamp, two handles, coloured band
+        k.box({-0.22, 0, -0.14}, {0.22, 0.24, 0.14}, body);
+        k.box({-0.225, 0.2, -0.145}, {0.225, 0.25, 0.145}, shade(body, 1.2));
+        for (double x : {-0.15, -0.05, 0.05, 0.15}) k.box({x - 0.01, 0.02, -0.146}, {x + 0.01, 0.19, 0.146}, metal);
+        k.box({-0.226, 0.12, -0.146}, {0.226, 0.15, 0.146}, tint);
+        k.box({-0.05, 0.155, 0.142}, {0.05, 0.195, 0.15}, black);   // keycard reader (front, +z)
+        k.box({-0.035, 0.172, 0.15}, {0.035, 0.176, 0.152}, rgb(20, 20, 20));
+        k.box({0.03, 0.182, 0.15}, {0.042, 0.19, 0.152}, red);
+        for (int s = -1; s <= 1; s += 2) { k.rod({s * 0.235, 0.16, -0.05}, {s * 0.235, 0.16, 0.05}, 0.008, steel, 8); k.rod({s * 0.226, 0.16, -0.05}, {s * 0.235, 0.16, -0.05}, 0.008, steel, 8); k.rod({s * 0.226, 0.16, 0.05}, {s * 0.235, 0.16, 0.05}, 0.008, steel, 8); }
+    } else {        // B: a rugged military case: rounded lid, four latches, hazard stripes, stencil plate
+        k.box({-0.24, 0, -0.15}, {0.24, 0.17, 0.15}, olive);
+        k.box({-0.245, 0.17, -0.155}, {0.245, 0.22, 0.155}, shade(olive, 1.15));
+        k.box({-0.235, 0.22, -0.145}, {0.235, 0.235, 0.145}, shade(olive, 1.05));
+        for (double x : {-0.17, -0.06, 0.06, 0.17}) k.box({x - 0.02, 0.13, 0.15}, {x + 0.02, 0.2, 0.158}, metal);   // latches (front, +z)
+        for (int i = 0; i < 6; ++i) k.obox({-0.2 + 0.05 * i, 0.06, 0.151}, {1, 0, 0}, {0.6, 1, 0}, {0.012, 0.035, 0.002}, i % 2 ? black : tint);
+        k.box({0.1, 0.03, 0.15}, {0.2, 0.09, 0.152}, tint);
+        k.box({-0.08, 0.235, -0.02}, {0.08, 0.25, 0.02}, black);   // handle
+    }
+}
 inline void blueprint(Kit& k, int v) {
     using namespace col;
     if (v == 0) { k.tube({-0.18, 0.03, 0}, {0.18, 0.03, 0}, 0.03, 0.03, paper, 14); k.tube({-0.04, 0.03, 0}, {-0.02, 0.03, 0}, 0.032, 0.032, red, 14); }
@@ -650,6 +776,12 @@ inline bool build(MeshBuilder& mb, const std::string& id, int v) {
     else if (id == "apoc_circuit_core") circuit_core(k, v);
     else if (id == "apoc_power_cell") power_cell(k, v);
     else if (id == "apoc_blueprint") blueprint(k, v);
+    else if (id == "apoc_mutagen_gland") mutagen_gland(k, v);
+    else if (id == "apoc_composite_plate") composite_plate(k, v);
+    else if (id == "apoc_servo_actuator") servo_actuator(k, v);
+    else if (id == "apoc_reactor_core") reactor_core(k, v);
+    else if (id == "apoc_antiviral_serum") serum(k, v);
+    else if (id.rfind("apoc_vault_case_", 0) == 0 && id.size() == 17 && id[16] >= '0' && id[16] <= '2') strongbox(k, v, id[16] - '0');
     else if (id == "apoc_potato") crop(k, v, 0);
     else if (id == "apoc_corn") crop(k, v, 1);
     else if (id == "apoc_tomato") crop(k, v, 2);
