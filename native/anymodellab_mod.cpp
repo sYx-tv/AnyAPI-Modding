@@ -1,0 +1,301 @@
+// AnyModelLab: turns Blender exports into test parts, so an artist can see a model in game without writing code.
+//
+// Every .glb (or .obj + .mtl) in "AnyAPI and Modding/AnyModelLab" becomes a part named after the file, plus the
+// models baked into this DLL from native/models/anymodellab (the sample firebox). A file in the folder with the same
+// name as a baked one replaces it. Each model is converted by part_model.h; the result is written beside it as
+// <name>.report.txt (size, cells, paint slots, ports, warnings) and in anymaker_modding.log.
+//
+// How: the parts are new vehicle component definitions of the stock compass sensor's class with our own meshes, the
+// AnyLaser / GpsPart route: meshes are written to rom/meshes/components (header copied from the stock
+// compass_sensor_a.mesh at run time, so no game file ships with the mod), definitions to
+// "AnyAPI and Modding/AnyModelLab/anymodellab_parts.json", added right after the game adds its own. When a model
+// file changes, the next world load converts it again (whether the game reloads a mesh it has drawn before in the
+// same session is unproven; restart the game if the old look stays).
+//
+// Part ids are anymodellab_<file name>: renaming a file loses the placed parts in saves. Every player needs the
+// same model files. Test tool, not for the catalog.
+//
+// EXPERIMENTAL. Hooks the part-definition loader through the experimental SDK (anymodellab_bindings.h): Anymaker
+// 0.2.0 / Steam build 26328453 only.
+#define NOMINMAX
+#include <windows.h>
+#include "anyapi_services_v1.h"
+#include "anyapi_experimental.hpp"
+#include "anymodellab_bindings.h"
+#include "route_cell.h"
+#include "anymodellab_logic.h"
+#include "anymodellab_embedded.h"
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace anymodellab {
+namespace {
+constexpr const char* kModId = "anymodellab";
+constexpr const char* kStockMesh = "compass_sensor_a.mesh";
+constexpr int32_t kStoreSystem = 1;              // file.e_store.system (GpsPart)
+
+AnyModHostV1 host;
+std::atomic<bool> g_ready{false}, g_stop{false};
+
+void log(int level, const char* fmt, ...) {
+    if (!host.log) return;
+    char buf[1024];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    host.log(uint32_t(level), kModId, buf);
+}
+
+std::string utf8(const std::wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+std::wstring wide(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    return w;
+}
+std::string read_file(const std::wstring& path, size_t cap = kMaxFileBytes) {
+    std::string data;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return data;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(h, &size) && size.QuadPart > 0 && size_t(size.QuadPart) <= cap) {
+        data.resize(size_t(size.QuadPart));
+        DWORD got = 0;
+        if (!ReadFile(h, data.data(), DWORD(data.size()), &got, nullptr) || got != data.size()) data.clear();
+    }
+    CloseHandle(h);
+    return data;
+}
+bool write_file(const std::wstring& path, const void* data, size_t size) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(h, data, DWORD(size), &written, nullptr) && written == size;
+    CloseHandle(h);
+    return ok;
+}
+
+std::wstring g_game_dir, g_lab_dir;
+std::string g_json_path;                        // UTF-8, for the game's file.path
+std::string g_first_id;                         // to tell whether our parts are in a container already
+std::string g_signature;                        // names, sizes and times of the model files at the last build
+std::mutex g_build_mutex;                       // server and client scenes both add definitions
+
+bool find_dirs() {
+    HMODULE self = nullptr;
+    wchar_t dll[MAX_PATH]{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&find_dirs, &self) ||
+        !GetModuleFileNameW(self, dll, MAX_PATH)) return false;
+    std::wstring dir(dll);
+    dir = dir.substr(0, dir.find_last_of(L"\\/"));      // ...\AnyAPI and Modding\mods
+    dir = dir.substr(0, dir.find_last_of(L"\\/"));      // ...\AnyAPI and Modding
+    g_game_dir = dir.substr(0, dir.find_last_of(L"\\/"));
+    g_lab_dir = dir + L"\\AnyModelLab";
+    CreateDirectoryW(g_lab_dir.c_str(), nullptr);
+    std::wstring readme = g_lab_dir + L"\\README.txt";
+    if (GetFileAttributesW(readme.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        const char text[] =
+            "AnyModelLab: drop Blender exports here (.glb, or .obj with its .mtl) and load a world.\r\n"
+            "Each file becomes a part with the file's name (Miscellaneous category). Its report is written beside it as\r\n"
+            "<name>.report.txt. Guide: docs/development/part-models.md in the AnyAPI-Modding repo.\r\n";
+        write_file(readme, text, sizeof text - 1);
+    }
+    return true;
+}
+
+struct Source { std::string file; std::string bytes; bool baked = false; };
+
+// Folder models (and their .mtl files), then baked ones whose name no folder model takes.
+std::vector<Source> gather(std::string& signature) {
+    std::vector<Source> out;
+    std::map<std::string, bool> taken;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((g_lab_dir + L"\\*").c_str(), &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::string name = utf8(fd.cFileName), low = partmodel::lower(name);
+            bool model = low.size() > 4 && (low.ends_with(".glb") || low.ends_with(".obj"));
+            if (!model && !low.ends_with(".mtl")) continue;
+            char sig[96];
+            std::snprintf(sig, sizeof sig, "|%lu:%lu:%lu", fd.nFileSizeLow, fd.ftLastWriteTime.dwLowDateTime, fd.ftLastWriteTime.dwHighDateTime);
+            signature += name + sig;
+            if (!model || out.size() >= kMaxModels) continue;
+            out.push_back({name, read_file(g_lab_dir + L"\\" + fd.cFileName), false});
+            taken[stem_id(name)] = true;
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    for (size_t i = 0; i < embedded::kCount && out.size() < kMaxModels; ++i) {
+        std::string name = embedded::kFiles[i].name, low = partmodel::lower(name);
+        if (!(low.ends_with(".glb") || low.ends_with(".obj")) || taken[stem_id(name)]) continue;
+        out.push_back({name, std::string(reinterpret_cast<const char*>(embedded::kFiles[i].data), embedded::kFiles[i].size), true});
+    }
+    return out;
+}
+
+std::string mtl_for(const Source& s, const std::string& mtl) {
+    if (!s.baked) return read_file(g_lab_dir + L"\\" + wide(mtl));
+    for (size_t i = 0; i < embedded::kCount; ++i)
+        if (mtl == embedded::kFiles[i].name) return std::string(reinterpret_cast<const char*>(embedded::kFiles[i].data), embedded::kFiles[i].size);
+    return {};
+}
+
+// Converts every model and writes meshes, reports and the definition file. Returns false when nothing usable was
+// written (no definitions to add).
+bool build(bool force) {
+    std::string signature;
+    std::vector<Source> sources = gather(signature);
+    if (!force && signature == g_signature && !g_json_path.empty()) return true;
+    g_signature = signature;
+    std::wstring components = g_game_dir + L"\\rom\\meshes\\components\\";
+    std::string stock_text = read_file(components + wide(kStockMesh));
+    std::vector<uint8_t> stock(stock_text.begin(), stock_text.end());
+    std::vector<std::string> entries;
+    std::map<std::string, bool> ids;
+    std::string first;
+    for (const Source& s : sources) {
+        std::string stem = stem_id(s.file), id = part_id(s.file);
+        if (id.empty() || ids[id]) { log(1, "%s: skipped (its name clashes with another model or has no letters)", s.file.c_str()); continue; }
+        ids[id] = true;
+        bool obj = partmodel::lower(s.file).ends_with(".obj");
+        partmodel::Model m = s.bytes.empty() ? partmodel::Model{} : obj ? partmodel::from_obj(s.bytes, [&](const std::string& mtl) { return mtl_for(s, mtl); }) : partmodel::from_glb(s.bytes);
+        if (s.bytes.empty()) m.error = "the file could not be read (or is over 16 MB)";
+        std::string rep = partmodel::report(m, s.file);
+        if (!s.baked) write_file(g_lab_dir + L"\\" + wide(stem) + L".report.txt", rep.data(), rep.size());
+        if (!m.ok()) { log(1, "%s", rep.c_str()); continue; }
+        std::string mesh_name = id;
+        std::vector<uint8_t> mesh = partmodel::encode_mesh(stock, m, mesh_name);
+        if (mesh.empty()) { log(2, "%s: the stock %s was not recognised (%zu bytes), so no mesh can be written", s.file.c_str(), kStockMesh, stock.size()); continue; }
+        if (!write_file(components + wide(mesh_name) + L".mesh", mesh.data(), mesh.size())) { log(2, "%s: could not write its mesh into rom\\meshes\\components", s.file.c_str()); continue; }
+        entries.push_back(definition(id, display_name(stem), s.file, m, "meshes/components/" + mesh_name + ".mesh"));
+        if (first.empty()) first = id;
+        log(m.warnings.empty() ? 0 : 1, "%s%s", s.baked ? "(built in) " : "", rep.c_str());
+    }
+    if (entries.empty()) { log(1, "no usable models in %s", utf8(g_lab_dir).c_str()); g_json_path.clear(); return false; }
+    std::wstring file = g_lab_dir + L"\\anymodellab_parts.json";
+    std::string json = definitions_json(entries);
+    if (!write_file(file, json.data(), json.size())) { log(2, "could not write %s", utf8(file).c_str()); g_json_path.clear(); return false; }
+    g_json_path = utf8(file);
+    g_first_id = first;
+    log(0, "%zu model part(s) ready", entries.size());
+    return true;
+}
+
+// ================================================================== part definitions (AnyLaser's route)
+using string_ctor_t = void (*)(anymaker::gc_string_view*, const char*);
+using get_definition_t = void (*)(const void** ret, const void* container, const anymaker::gc_string_view* id);
+using add_definitions_t = void (*)(void* container, const void* file);
+using file_ctor_t = void (*)(void* file);
+using file_load_t = void (*)(bool* ret, void* file, const void* path);
+struct GamePath { int32_t store; uint32_t pad; anymaker::gc_string_view path; };   // file.path (24 bytes)
+static_assert(sizeof(GamePath) == 24, "file.path");
+
+string_ctor_t g_string_ctor;
+get_definition_t g_get_definition;
+anymaker::cell_hook h_add_definitions;
+file_ctor_t g_file_ctor, g_file_dtor;
+file_load_t g_file_load;
+std::thread::id g_adding;
+
+bool add_ours(void* container, int32_t store, const std::string& text) {
+    static std::string kept[4];   // $string_ctor_cstr makes a non-owning view: the characters must outlive the call
+    static int next;
+    std::string& chars = kept[next++ % 4];
+    chars = text;
+    GamePath path{store, 0, {}};
+    g_string_ctor(&path.path, chars.c_str());
+    alignas(16) uint8_t file[64]{};
+    g_file_ctor(file);
+    bool ok = false;
+    g_file_load(&ok, file, &path);
+    if (ok) {
+        g_adding = std::this_thread::get_id();
+        reinterpret_cast<add_definitions_t>(h_add_definitions.original)(container, file);
+        g_adding = {};
+    }
+    g_file_dtor(file);
+    return ok;
+}
+
+bool already_added(void* container, const std::string& id) {
+    if (!g_get_definition || !g_string_ctor || id.empty()) return false;
+    static std::string kept;
+    kept = id;
+    anymaker::gc_string_view view{};
+    g_string_ctor(&view, kept.c_str());
+    const void* found = nullptr;
+    g_get_definition(&found, container, &view);
+    return found != nullptr;
+}
+
+void hk_add_definitions(void* container, const void* file) {
+    reinterpret_cast<add_definitions_t>(h_add_definitions.original)(container, file);
+    if (!g_ready.load() || g_adding == std::this_thread::get_id() || !container) return;
+    std::lock_guard lock(g_build_mutex);
+    if (already_added(container, g_first_id)) return;
+    if (!build(false)) return;
+    std::string forward = g_json_path;
+    for (char& c : forward) if (c == '\\') c = '/';
+    bool ok = add_ours(container, kStoreSystem, g_json_path) || add_ours(container, kStoreSystem, forward);
+    static std::atomic<int> logs{8};
+    if (logs.fetch_sub(1) > 0) log(ok ? 0 : 2, ok ? "model parts added to the game's parts (%s)" : "could not load the model part definitions from %s", g_json_path.c_str());
+}
+
+// ================================================================== install (background thread)
+void install_hooks() {
+    using namespace anymaker::experimental;
+    for (int attempt = 0; attempt < 180 && !g_stop; ++attempt) {
+        if (attempt) Sleep(1000);
+        if (!matching_build()) { if (attempt == 0) log(1, "game build does not match the SDK reference; AnyModelLab stays off"); return; }
+        int roots = -1;
+        void** add = route::cell(bind::definitions_add_definitions, &roots);
+        auto ctor = reinterpret_cast<file_ctor_t>(route::function(bind::definition_file_ctor));
+        auto dtor = reinterpret_cast<file_ctor_t>(route::function(bind::definition_file_dtor));
+        auto load = reinterpret_cast<file_load_t>(route::function(bind::definition_file_load));
+        auto sc = reinterpret_cast<string_ctor_t>(native(anymaker::sym::string_ctor_cstr_rva));
+        if (add && !route::add_cell_ok(add)) add = nullptr;
+        if (load && !route::file_load_ok((void*)load)) load = nullptr;
+        if (!add || !ctor || !dtor || !load || !sc) {
+            if (attempt == 20 || attempt == 179)
+                log(attempt == 179 ? 2 : 1, "%s the game functions (route root matches %d, add=%d file ctor=%d dtor=%d load=%d string=%d)",
+                    attempt == 179 ? "could not locate" : "still looking for", roots, !!add, !!ctor, !!dtor, !!load, !!sc);
+            continue;
+        }
+        g_file_ctor = ctor; g_file_dtor = dtor; g_file_load = load; g_string_ctor = sc;
+        g_get_definition = reinterpret_cast<get_definition_t>(route::function(bind::definitions_get_by_id));
+        {
+            std::lock_guard lock(g_build_mutex);
+            if (!build(true)) { log(1, "no model parts to add; put .glb files in %s and restart", utf8(g_lab_dir).c_str()); }
+        }
+        if (!h_add_definitions.install(add, (void*)&hk_add_definitions)) { log(2, "the definitions hook cell was already taken or not writable; AnyModelLab is off"); return; }
+        g_ready = true;
+        log(0, "Ready after %d s. Model folder: %s", attempt, utf8(g_lab_dir).c_str());
+        return;
+    }
+}
+}  // namespace
+}  // namespace anymodellab
+
+using namespace anymodellab;
+extern "C" __declspec(dllexport) bool AnyAPI_ModInit(const AnyModHostV1* h, AnyModCallbacksV1* out) {
+    if (!h || !out || h->struct_size != sizeof(*h) || h->abi != ANYAPI_MOD_ABI || out->struct_size != sizeof(*out)) return false;
+    host = *h; out->id = kModId;
+    out->shutdown = [](void*) { g_stop = true; h_add_definitions.remove((void*)&hk_add_definitions); };
+    return true;
+}
+extern "C" __declspec(dllexport) void AnyAPI_ModReady() {
+    if (!find_dirs()) { log(2, "could not find the game folder; AnyModelLab is off"); return; }
+    std::thread(install_hooks).detach();   // resolving scans game memory; keep it off the loader thread
+}

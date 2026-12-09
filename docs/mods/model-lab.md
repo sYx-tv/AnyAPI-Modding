@@ -1,0 +1,17 @@
+# AnyModelLab (test tool)
+
+Turns Blender exports into test parts so an artist can see a model in game. It is not in
+the catalog.
+
+- Drop `.glb` files (or `.obj` with its `.mtl`) into `<game>\AnyAPI and Modding\AnyModelLab\`
+  and load a world. Each file is a part named after it, in the Miscellaneous category.
+- Each model gets a `<name>.report.txt` beside it, with its size, cells, paint slots, ports
+  and warnings.
+- A sample part, **Sample Firebox**, is built in (`native/models/anymodellab/`). A file in
+  the folder with the same name replaces it.
+- Test parts are compass-sensor-class blocks (AnyLaser's route), with data ports where the
+  model's `PORT` empties are. Part ids are `anymodellab_<file name>`. Everyone in a co-op
+  game needs the same files.
+- Experimental: Anymaker 0.2.0 / Steam build 26328453.
+
+How to make models: [Part models from Blender](../development/part-models.md).
