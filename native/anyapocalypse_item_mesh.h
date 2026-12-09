@@ -741,6 +741,86 @@ inline void tap_cup(Kit& k) {
     k.tube({-0.06, 0.1, 0}, {-0.06, 0.07, 0}, 0.005, 0.009, white, 8);
 }
 
+// APOC_GUN intermediate parts and cartridge metals (Nate: 2 looks each, sheet looks/gunparts.png).
+inline void gun_part(Kit& k, const std::string& id, int v) {
+    using namespace col;
+    const C blued = rgb(52, 56, 62), parked = rgb(84, 88, 80), brass_c = rgb(204, 164, 72), lead_c = rgb(120, 124, 132), walnut = rgb(110, 70, 40);
+    const double pi = MeshBuilder::kPi;
+    if (id == "apoc_gun_barrel") {
+        if (v == 0) {   // A: a blued rifle barrel blank, crowned muzzle, threaded shank, chamber step
+            k.tube({-0.3, 0.025, 0}, {0.26, 0.025, 0}, 0.016, 0.011, blued, 16);
+            k.rod({-0.36, 0.025, 0}, {-0.3, 0.025, 0}, 0.02, blued, 16);
+            for (int i = 0; i < 6; ++i) k.rod({-0.4 + i * 0.007, 0.025, 0}, {-0.396 + i * 0.007, 0.025, 0}, 0.017, steel, 12);   // threads
+            k.rod({0.26, 0.025, 0}, {0.27, 0.025, 0}, 0.012, steel, 14);
+            k.rod({0.268, 0.025, 0}, {0.271, 0.025, 0}, 0.004, black, 8);   // bore
+        } else {        // B: two short pistol / SMG barrels tied with wire, in the white (bare machined steel)
+            for (int i = 0; i < 2; ++i) {
+                double z = -0.022 + i * 0.044;
+                k.rod({-0.12, 0.018, z}, {0.12, 0.018, z}, 0.013, steel, 14);
+                k.box({-0.14, 0.004, z - 0.016}, {-0.11, 0.034, z + 0.016}, shade(steel, 0.85));   // chamber block
+                k.rod({0.12, 0.018, z}, {0.123, 0.018, z}, 0.004, black, 8);
+            }
+            for (double x : {-0.05, 0.06}) k.rod({x, 0.04, -0.03}, {x, 0.04, 0.03}, 0.003, copper, 6);
+        }
+    } else if (id == "apoc_gun_receiver") {
+        if (v == 0) {   // A: a milled rifle receiver: body, ejection port, rail on top, magazine well under
+            k.box({-0.12, 0.02, -0.022}, {0.12, 0.07, 0.022}, parked);
+            k.box({-0.02, 0.05, 0.0215}, {0.06, 0.066, 0.0235}, black);          // ejection port
+            k.box({-0.11, 0.07, -0.011}, {0.11, 0.08, 0.011}, blued);              // rail
+            for (int i = 0; i < 11; ++i) k.box({-0.105 + i * 0.02, 0.08, -0.011}, {-0.097 + i * 0.02, 0.085, 0.011}, blued);
+            k.box({-0.01, 0.0, -0.016}, {0.05, 0.02, 0.016}, parked);             // mag well
+            k.rod({-0.12, 0.045, 0}, {-0.14, 0.045, 0}, 0.014, steel, 12);       // buffer tube stub
+        } else {        // B: a pistol frame and slide set side by side
+            k.box({-0.1, 0.0, -0.05}, {0.08, 0.03, -0.02}, blued);                // slide
+            for (int i = 0; i < 6; ++i) k.box({-0.095 + i * 0.008, 0.03, -0.048}, {-0.092 + i * 0.008, 0.032, -0.022}, black);   // serrations
+            k.slab({{-0.09, 0.0}, {0.07, 0.0}, {0.07, 0.022}, {-0.03, 0.022}, {-0.06, 0.09}, {-0.09, 0.09}}, 0.012, rgb(40, 40, 38));   // frame with grip
+            for (auto& q : k.b.verts) if (q.pos[2] > -0.013 && q.pos[2] < 0.013 && q.pos[1] <= 0.091) q.pos[2] += 0.03f;   // the frame beside the slide
+            k.rod({-0.035, 0.03, 0.03}, {0.01, 0.03, 0.03}, 0.004, steel, 6);    // trigger pin
+        }
+    } else if (id == "apoc_gun_stock") {
+        if (v == 0) {   // A: a walnut rifle stock with a butt plate and a pistol grip
+            k.slab({{-0.2, 0.0}, {0.12, 0.05}, {0.16, 0.06}, {0.16, 0.085}, {-0.2, 0.11}}, 0.018, walnut);
+            k.box({-0.212, 0.0, -0.019}, {-0.2, 0.11, 0.019}, black);            // butt pad
+            k.slab({{0.1, 0.05}, {0.14, 0.05}, {0.13, -0.0}, {0.1, -0.0}}, 0.015, shade(walnut, 0.85));   // grip
+        } else {        // B: a black polymer adjustable stock: tube, sliding butt, cheek riser
+            k.rod({-0.05, 0.05, 0}, {0.15, 0.05, 0}, 0.014, rgb(30, 30, 32), 14);
+            k.slab({{-0.18, 0.0}, {-0.04, 0.03}, {-0.04, 0.075}, {-0.18, 0.11}}, 0.02, rgb(36, 36, 38));
+            k.box({-0.15, 0.075, -0.012}, {-0.06, 0.09, 0.012}, rgb(50, 50, 52));
+            k.box({-0.19, 0.0, -0.021}, {-0.18, 0.11, 0.021}, rgb(70, 70, 72));
+        }
+    } else if (id == "apoc_gun_spring") {
+        auto coil = [&](V3 at, double len, double r, double wire, int turns, C col) {
+            int seg = 10;
+            for (int i = 0; i < turns * seg; ++i) {
+                double a0 = 2 * pi * i / seg, a1 = 2 * pi * (i + 1) / seg;
+                double x0 = at.x + len * i / (turns * seg), x1 = at.x + len * (i + 1) / (turns * seg);
+                k.rod({x0, at.y + r * std::cos(a0), at.z + r * std::sin(a0)}, {x1, at.y + r * std::cos(a1), at.z + r * std::sin(a1)}, wire, col, 5);
+            }
+        };
+        if (v == 0) { coil({-0.09, 0.012, -0.02}, 0.18, 0.009, 0.0018, 14, steel); coil({-0.06, 0.008, 0.02}, 0.11, 0.006, 0.0014, 12, rgb(90, 90, 96)); coil({-0.03, 0.006, 0.045}, 0.05, 0.005, 0.0012, 7, steel); }
+        else {   // B: a paper packet of springs with one lying on top
+            k.box({-0.07, 0.0, -0.045}, {0.07, 0.012, 0.045}, rgb(196, 176, 130));
+            k.box({-0.05, 0.012, -0.03}, {0.02, 0.0125, 0.03}, red);
+            coil({-0.05, 0.02, 0.0}, 0.1, 0.007, 0.0015, 11, steel);
+        }
+    } else if (id == "apoc_brass") {
+        if (v == 0) {   // A: a tray of empty cartridge cases
+            k.box({-0.07, 0.0, -0.05}, {0.07, 0.008, 0.05}, rgb(60, 60, 60));
+            for (int i = 0; i < 5; ++i) for (int j = 0; j < 4; ++j) { double x = -0.05 + i * 0.025, z = -0.035 + j * 0.023; k.rod({x, 0.008, z}, {x, 0.05, z}, 0.0055, brass_c, 10); k.rod({x, 0.05, z}, {x, 0.051, z}, 0.003, black, 6); }
+        } else {        // B: brass bar stock and a few cast slugs
+            for (int i = 0; i < 3; ++i) k.box({-0.1, i * 0.022, -0.035 + 0.023 * i}, {0.1, 0.02 + i * 0.022, -0.015 + 0.023 * i}, shade(brass_c, 1.0 - 0.06 * i));
+            for (int i = 0; i < 3; ++i) k.rod({0.12, 0.0, -0.03 + 0.03 * i}, {0.12, 0.025, -0.03 + 0.03 * i}, 0.012, brass_c, 12);
+        }
+    } else if (id == "apoc_lead") {
+        if (v == 0) {   // A: lead ingots, the dull grey kind with a stamped top
+            for (int i = 0; i < 2; ++i) { k.box({-0.09, i * 0.03, -0.035}, {0.09, 0.03 + i * 0.03, 0.035}, shade(lead_c, 1.0 - 0.08 * i)); k.box({-0.04, 0.03 + i * 0.03, -0.012}, {0.04, 0.032 + i * 0.03, 0.012}, shade(lead_c, 0.8)); }
+        } else {        // B: a cloth bag of lead shot, spilling
+            k.blob({0, 0.05, 0}, {0.07, 0.05, 0.06}, cloth, 0.15, 90, 12);
+            for (int i = 0; i < 14; ++i) k.blob({0.08 + 0.012 * (i % 5), 0.004, -0.03 + 0.013 * (i / 5)}, {0.004, 0.004, 0.004}, lead_c, 0, 91 + i, 6);
+        }
+    }
+}
+
 // Builds one design. Returns false for an id with no design (it keeps its stock look).
 inline bool build(MeshBuilder& mb, const std::string& id, int v) {
     Kit k{mb};
@@ -790,6 +870,7 @@ inline bool build(MeshBuilder& mb, const std::string& id, int v) {
     else if (id == "apoc_stew") meal(k, v, 1);
     else if (id == "apoc_bread") meal(k, v, 2);
     else if (id == "apoc_clean_water") meal(k, v, 3);
+    else if (id == "apoc_brass" || id == "apoc_lead" || id.rfind("apoc_gun_", 0) == 0) gun_part(k, id, v);
     else { size_t before = mb.verts.size(); tool(k, id, v); return mb.verts.size() != before; }
     return !mb.verts.empty();
 }

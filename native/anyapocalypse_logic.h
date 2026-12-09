@@ -21,7 +21,7 @@
 
 namespace anyapocalypse::logic {
 
-inline constexpr const char* kVersion = "0.1.8";
+inline constexpr const char* kVersion = "0.1.9";
 
 // ------------------------------------------------------------------ random numbers (deterministic, seeded)
 inline uint64_t mix(uint64_t x) {
@@ -47,54 +47,63 @@ struct Rng {
 enum class MatKind { Raw, Processed, Bunker, Crop, Meal };
 struct Material {
     const char* id; const char* name; const char* text; int stack; int tier; const char* loot_group; double spawn; MatKind kind;
+    double kg = 1;             // APOC_WEIGHT: one unit's mass (a stack of `stack` weighs stack x kg)
+    int bulk_w = 1, bulk_h = 1;   // APOC_WEIGHT: the grid cells a stack takes in an inventory (the item's inventory size)
 };
 // Stacks are small on purpose (Nate: materials are heavy and get hauled): a backpack holds a few stacks, a truck
 // holds the haul. tier = the world loot level it drops at (findable in loot too); spawn 0 = never loot.
 inline constexpr Material kMaterials[] = {
-    {"apoc_log", "Log", "A cut log. Saw it into planks at a Sawmill, or burn it in a Forge or generator.", 10, 0, "construction", 0.15, MatKind::Raw},
-    {"apoc_stone", "Stone", "Broken rock. Used for concrete, forges and walls.", 30, 0, "construction", 0.2, MatKind::Raw},
-    {"apoc_iron_ore", "Iron Ore", "Smelt it into Steel at a Forge.", 30, 1, "construction", 0.08, MatKind::Raw},
-    {"apoc_copper_ore", "Copper Ore", "Smelt it into Copper at a Forge.", 30, 1, "construction", 0.06, MatKind::Raw},
-    {"apoc_coal", "Coal", "Burns hot. Fuel for the Forge and the Coal Generator, and makes gunpowder.", 30, 1, "construction", 0.1, MatKind::Raw},
-    {"apoc_sand", "Sand", "Melts into Glass at a Forge. Goes into concrete.", 30, 0, "construction", 0.1, MatKind::Raw},
-    {"apoc_crude_oil", "Crude Oil", "Refine it into Diesel, Lubricant and Plastic at a Refinery.", 20, 1, "mechanical", 0.05, MatKind::Raw},
-    {"apoc_scrap_metal", "Scrap Metal", "Salvaged metal. Melt it into Steel, or use it as is for rough builds.", 40, 0, "mechanical", 0.3, MatKind::Raw},
-    {"apoc_latex", "Latex", "Sap and old rubber. Makes Rubber at a Refinery.", 30, 0, "mechanical", 0.08, MatKind::Raw},
-    {"apoc_cloth", "Cloth", "Rags and fibre. Bandages, clothing and bedding.", 40, 0, "clothing", 0.25, MatKind::Raw},
-    {"apoc_planks", "Planks", "Sawn wood. Workbench builds and wooden base pieces.", 40, 0, "construction", 0.15, MatKind::Processed},
-    {"apoc_charcoal", "Charcoal", "Clean fuel for the Forge and generators.", 30, 0, "construction", 0.05, MatKind::Processed},
-    {"apoc_steel", "Steel", "Bars of steel. Frames, engines, tools and guns.", 30, 1, "mechanical", 0.08, MatKind::Processed},
-    {"apoc_copper", "Copper", "Copper bar. Wiring, electronics and cartridge brass.", 30, 1, "electronics", 0.06, MatKind::Processed},
-    {"apoc_aluminium", "Aluminium", "Light metal from salvage. Engines, aircraft and fine parts.", 30, 2, "mechanical", 0.05, MatKind::Processed},
-    {"apoc_glass", "Glass", "Panes for windows, lights and gauges.", 30, 1, "construction", 0.05, MatKind::Processed},
-    {"apoc_rubber", "Rubber", "Tyres, seals, belts and hoses.", 30, 1, "mechanical", 0.06, MatKind::Processed},
-    {"apoc_plastic", "Plastic", "Panels, casings and seats.", 30, 1, "mechanical", 0.06, MatKind::Processed},
-    {"apoc_wiring", "Wiring", "Copper wire in a loom. Anything electric.", 30, 1, "electronics", 0.06, MatKind::Processed},
-    {"apoc_electronics", "Electronics", "Boards and chips. Sensors, radios, controllers.", 20, 2, "electronics", 0.04, MatKind::Processed},
-    {"apoc_gunpowder", "Gunpowder", "Makes ammunition.", 40, 2, "ammo", 0.04, MatKind::Processed},
-    {"apoc_lubricant", "Lubricant", "Oil for engines and gearboxes. Repairs need it.", 20, 1, "mechanical", 0.05, MatKind::Processed},
+    {"apoc_log", "Log", "A cut log. Saw it into planks at a Sawmill, or burn it in a Forge or generator.", 10, 0, "construction", 0.15, MatKind::Raw, 8, 3, 1},
+    {"apoc_stone", "Stone", "Broken rock. Used for concrete, forges and walls.", 30, 0, "construction", 0.2, MatKind::Raw, 2, 1, 1},
+    {"apoc_iron_ore", "Iron Ore", "Smelt it into Steel at a Forge.", 30, 1, "construction", 0.08, MatKind::Raw, 2.5, 1, 1},
+    {"apoc_copper_ore", "Copper Ore", "Smelt it into Copper at a Forge.", 30, 1, "construction", 0.06, MatKind::Raw, 2.5, 1, 1},
+    {"apoc_coal", "Coal", "Burns hot. Fuel for the Forge and the Coal Generator, and makes gunpowder.", 30, 1, "construction", 0.1, MatKind::Raw, 1.5, 1, 1},
+    {"apoc_sand", "Sand", "Melts into Glass at a Forge. Goes into concrete.", 30, 0, "construction", 0.1, MatKind::Raw, 1.5, 1, 1},
+    {"apoc_crude_oil", "Crude Oil", "Refine it into Diesel, Lubricant and Plastic at a Refinery.", 20, 1, "mechanical", 0.05, MatKind::Raw, 4, 2, 2},
+    {"apoc_scrap_metal", "Scrap Metal", "Salvaged metal. Melt it into Steel, or use it as is for rough builds.", 40, 0, "mechanical", 0.3, MatKind::Raw, 1.5, 2, 1},
+    {"apoc_latex", "Latex", "Sap and old rubber. Makes Rubber at a Refinery.", 30, 0, "mechanical", 0.08, MatKind::Raw, 0.5, 1, 1},
+    {"apoc_cloth", "Cloth", "Rags and fibre. Bandages, clothing and bedding.", 40, 0, "clothing", 0.25, MatKind::Raw, 0.2, 1, 1},
+    {"apoc_planks", "Planks", "Sawn wood. Workbench builds and wooden base pieces.", 40, 0, "construction", 0.15, MatKind::Processed, 2, 3, 1},
+    {"apoc_charcoal", "Charcoal", "Clean fuel for the Forge and generators.", 30, 0, "construction", 0.05, MatKind::Processed, 0.5, 1, 1},
+    {"apoc_steel", "Steel", "Bars of steel. Frames, engines, tools and guns.", 30, 1, "mechanical", 0.08, MatKind::Processed, 2, 2, 1},
+    {"apoc_copper", "Copper", "Copper bar. Wiring, electronics and cartridge brass.", 30, 1, "electronics", 0.06, MatKind::Processed, 1.5, 1, 1},
+    {"apoc_aluminium", "Aluminium", "Light metal from salvage. Engines, aircraft and fine parts.", 30, 2, "mechanical", 0.05, MatKind::Processed, 0.8, 2, 1},
+    {"apoc_glass", "Glass", "Panes for windows, lights and gauges.", 30, 1, "construction", 0.05, MatKind::Processed, 1, 2, 1},
+    {"apoc_rubber", "Rubber", "Tyres, seals, belts and hoses.", 30, 1, "mechanical", 0.06, MatKind::Processed, 0.8, 2, 1},
+    {"apoc_plastic", "Plastic", "Panels, casings and seats.", 30, 1, "mechanical", 0.06, MatKind::Processed, 0.6, 2, 1},
+    {"apoc_wiring", "Wiring", "Copper wire in a loom. Anything electric.", 30, 1, "electronics", 0.06, MatKind::Processed, 0.3, 1, 1},
+    {"apoc_electronics", "Electronics", "Boards and chips. Sensors, radios, controllers.", 20, 2, "electronics", 0.04, MatKind::Processed, 0.3, 1, 1},
+    {"apoc_gunpowder", "Gunpowder", "Makes ammunition.", 40, 2, "ammo", 0.04, MatKind::Processed, 0.2, 1, 1},
+    {"apoc_lubricant", "Lubricant", "Oil for engines and gearboxes. Repairs need it.", 20, 1, "mechanical", 0.05, MatKind::Processed, 1, 1, 1},
     // No Petrol item (Nate 2026-12-09: petrol is already in the game, in the stock gas cans).
-    {"apoc_diesel", "Diesel", "Refined diesel, in a sealed can. Fill a jerry can at the Refinery.", 10, 2, "mechanical", 0.04, MatKind::Processed},
-    {"apoc_biofuel", "Biofuel", "Brewed from crops or wood. Burns in the Diesel Generator.", 10, 1, "survival", 0.0, MatKind::Processed},
-    {"apoc_concrete", "Concrete", "Mix for the toughest base pieces.", 20, 2, "construction", 0.03, MatKind::Processed},
-    {"apoc_military_alloy", "Military Alloy", "Found only in bunkers. Top-tier frames, armour and the Fab Lab.", 10, 3, "weapons", 0.0, MatKind::Bunker},
-    {"apoc_circuit_core", "Circuit Core", "Found only in bunkers. Top-tier electronics and the Fab Lab.", 10, 3, "electronics", 0.0, MatKind::Bunker},
-    {"apoc_power_cell", "Power Cell", "Found only in bunkers. Powers Fab Lab builds and top-tier gear.", 10, 3, "electronics", 0.0, MatKind::Bunker},
+    {"apoc_diesel", "Diesel", "Refined diesel, in a sealed can. Fill a jerry can at the Refinery.", 10, 2, "mechanical", 0.04, MatKind::Processed, 4, 2, 2},
+    {"apoc_biofuel", "Biofuel", "Brewed from crops or wood. Burns in the Diesel Generator.", 10, 1, "survival", 0.0, MatKind::Processed, 4, 2, 2},
+    {"apoc_concrete", "Concrete", "Mix for the toughest base pieces.", 20, 2, "construction", 0.03, MatKind::Processed, 5, 2, 1},
+    {"apoc_military_alloy", "Military Alloy", "Found only in bunkers. Top-tier frames, armour and the Fab Lab.", 10, 3, "weapons", 0.0, MatKind::Bunker, 2, 2, 1},
+    {"apoc_circuit_core", "Circuit Core", "Found only in bunkers. Top-tier electronics and the Fab Lab.", 10, 3, "electronics", 0.0, MatKind::Bunker, 0.3, 1, 1},
+    {"apoc_power_cell", "Power Cell", "Found only in bunkers. Powers Fab Lab builds and top-tier gear.", 10, 3, "electronics", 0.0, MatKind::Bunker, 1, 1, 1},
     // APOC_VAULT (2026-12-09, Nate: "bunker vaults and bosses and bunker only materials are the ideal"): the four
     // bunker-only materials from the bosses and the vaults (never in world loot; deep bunker rooms now and then).
-    {"apoc_mutagen_gland", "Mutagen Gland", "Found only in bunkers (Quarantine Wing). Antiviral Serum at the Refinery.", 5, 4, "medical", 0.0, MatKind::Bunker},
-    {"apoc_composite_plate", "Composite Plate", "Found only in bunkers (Garrison Armoury). Ballistic vests and the Composite Wall at the Fab Lab.", 5, 4, "weapons", 0.0, MatKind::Bunker},
-    {"apoc_servo_actuator", "Servo Actuator", "Found only in bunkers (Reactor Command). The Servo Gate at the Fab Lab.", 5, 4, "mechanical", 0.0, MatKind::Bunker},
-    {"apoc_reactor_core", "Reactor Core", "Found only in the deepest bunker. The heart of a Compact Reactor (Fab Lab).", 1, 5, "electronics", 0.0, MatKind::Bunker},
-    {"apoc_blueprint", "Blueprint", "Study it at any bench to learn a recipe your crew doesn't know yet.", 5, 1, "survival", 0.06, MatKind::Raw},
-    {"apoc_potato", "Potato", "Eat it raw (a little), cook it, or plant it in a Planter Bed.", 20, 0, "food", 0.15, MatKind::Crop},
-    {"apoc_corn", "Corn", "Eat it, cook it, plant it, or brew Biofuel.", 20, 0, "food", 0.1, MatKind::Crop},
-    {"apoc_tomato", "Tomato", "Eat it, cook it or plant it.", 20, 0, "food", 0.1, MatKind::Crop},
-    {"apoc_wheat", "Wheat", "Bake it into bread, or plant it.", 20, 0, "food", 0.1, MatKind::Crop},
-    {"apoc_cooked_meat", "Cooked Meat", "Filling. Spoils after a few days unless kept cold.", 10, 0, "food", 0.0, MatKind::Meal},
-    {"apoc_stew", "Vegetable Stew", "Very filling and warming.", 10, 0, "food", 0.0, MatKind::Meal},
-    {"apoc_bread", "Bread", "Keeps well. Filling.", 10, 0, "food", 0.0, MatKind::Meal},
-    {"apoc_clean_water", "Clean Water", "Boiled water. No sickness.", 10, 0, "food", 0.0, MatKind::Meal},
+    {"apoc_mutagen_gland", "Mutagen Gland", "Found only in bunkers (Quarantine Wing). Antiviral Serum at the Refinery.", 5, 4, "medical", 0.0, MatKind::Bunker, 0.3, 1, 1},
+    {"apoc_composite_plate", "Composite Plate", "Found only in bunkers (Garrison Armoury). Ballistic vests and the Composite Wall at the Fab Lab.", 5, 4, "weapons", 0.0, MatKind::Bunker, 4, 2, 2},
+    {"apoc_servo_actuator", "Servo Actuator", "Found only in bunkers (Reactor Command). The Servo Gate at the Fab Lab.", 5, 4, "mechanical", 0.0, MatKind::Bunker, 1.5, 1, 1},
+    {"apoc_reactor_core", "Reactor Core", "Found only in the deepest bunker. The heart of a Compact Reactor (Fab Lab).", 1, 5, "electronics", 0.0, MatKind::Bunker, 12, 2, 2},
+    {"apoc_blueprint", "Blueprint", "Study it at any bench to learn a recipe your crew doesn't know yet.", 5, 1, "survival", 0.06, MatKind::Raw, 0.05, 1, 1},
+    // Gunsmithing (APOC_GUN): brass and lead for cartridges, and the intermediate gun parts every stock gun is built from.
+    {"apoc_brass", "Brass", "Copper and zinc scrap cast into cartridge brass. Cases for every calibre.", 40, 1, "ammo", 0.03, MatKind::Processed, 0.5, 1, 1},
+    {"apoc_lead", "Lead", "Soft lead from old wheel weights and batteries. Bullets and shot.", 30, 1, "ammo", 0.03, MatKind::Processed, 1, 1, 1},
+    {"apoc_gun_barrel", "Gun Barrel", "A rifled steel barrel blank. Every gun needs one (machine guns two).", 10, 2, "weapons", 0.02, MatKind::Processed, 1.2, 3, 1},
+    {"apoc_gun_receiver", "Gun Receiver", "The machined action body a gun is built around.", 10, 2, "weapons", 0.015, MatKind::Processed, 1.5, 2, 1},
+    {"apoc_gun_stock", "Gun Stock", "A shoulder stock and grip for long guns.", 10, 1, "weapons", 0.02, MatKind::Processed, 0.8, 3, 1},
+    {"apoc_gun_spring", "Gun Springs", "Recoil, hammer and magazine springs. Guns and magazines need them.", 40, 1, "weapons", 0.03, MatKind::Processed, 0.05, 1, 1},
+    {"apoc_potato", "Potato", "Eat it raw (a little), cook it, or plant it in a Planter Bed.", 20, 0, "food", 0.15, MatKind::Crop, 0.25, 1, 1},
+    {"apoc_corn", "Corn", "Eat it, cook it, plant it, or brew Biofuel.", 20, 0, "food", 0.1, MatKind::Crop, 0.25, 1, 1},
+    {"apoc_tomato", "Tomato", "Eat it, cook it or plant it.", 20, 0, "food", 0.1, MatKind::Crop, 0.2, 1, 1},
+    {"apoc_wheat", "Wheat", "Bake it into bread, or plant it.", 20, 0, "food", 0.1, MatKind::Crop, 0.2, 1, 1},
+    {"apoc_cooked_meat", "Cooked Meat", "Filling. Spoils after a few days unless kept cold.", 10, 0, "food", 0.0, MatKind::Meal, 0.4, 1, 1},
+    {"apoc_stew", "Vegetable Stew", "Very filling and warming.", 10, 0, "food", 0.0, MatKind::Meal, 0.6, 1, 1},
+    {"apoc_bread", "Bread", "Keeps well. Filling.", 10, 0, "food", 0.0, MatKind::Meal, 0.4, 1, 1},
+    {"apoc_clean_water", "Clean Water", "Boiled water. No sickness.", 10, 0, "food", 0.0, MatKind::Meal, 1, 1, 1},
 };
 inline constexpr int kMaterialCount = int(sizeof(kMaterials) / sizeof(kMaterials[0]));
 inline const Material* material(const std::string& id) {
@@ -527,7 +536,7 @@ inline constexpr Power kBenchPower[kBenchCount] = {Power::None, Power::None, Pow
 inline constexpr double kPowerRange = 25.0;   // metres from a running generator (Nate picked tiered fuel + radius)
 inline constexpr double kBenchRange = 4.0;    // metres: how close you stand to use a bench
 
-enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack, Firebox, Boiler, SteamEngine, RainCatcher, Well };   // Firebox..SteamEngine: steam (anyapocalypse_steam.h); RainCatcher, Well: water (anyapocalypse_water.h)
+enum class PartKind { Bench, Generator, Planter, Fridge, Base, Beacon, Rack, Firebox, Boiler, SteamEngine, RainCatcher, Well, Drill, Bin };   // Firebox..SteamEngine: steam (anyapocalypse_steam.h); RainCatcher, Well: water (anyapocalypse_water.h)
 enum class Fuel { None, Wood, Coal, Diesel, Core };   // Core: the Compact Reactor, never fuelled (APOC_VAULT)
 struct PartDef {
     const char* id; const char* name; const char* text; PartKind kind; Bench bench; Fuel fuel;
@@ -571,6 +580,9 @@ inline constexpr PartDef kParts[] = {
     // Water (anyapocalypse_water.h): stock-class parts whose liquid content the game's pipes carry.
     {"apoc_rain_catcher", "Rain Catcher", "A 200 L rain barrel with a funnel lid: fills while it rains where it stands. Bolt a Liquid Port on low down and pipe it to a tank or a boiler, or fill a Water Container at it (look at it and press E).", PartKind::RainCatcher, Bench::Hand, Fuel::None, {9, 13, 9}, {40, 90, 170}, 0, 0.01, 0},
     {"apoc_well", "Well", "A stone well with a hand pump. Land only. Look at it and press E to pump, or drive its shaft (torque face on the side) from an engine or belt for steady water. Bolt a Liquid Port on the spout and pipe it away.", PartKind::Well, Bench::Hand, Fuel::None, {12, 16, 12}, {120, 116, 108}, 0, 0.0, 0},
+    // Vehicle mining and hauling (anyapocalypse_drills.h): a shaft-driven drill head and the storage bin it fills.
+    {"apoc_drill_head", "Drill Head", "A shaft-driven rock drill for a vehicle. Bolt it on so its bit reaches the ground, drive its shaft (torque face on the gear head) from an engine or gearbox. It cuts rock and ore where it touches (rich at outcrops and quarries) into a storage part on the same vehicle. Loud. Look at it and press E.", PartKind::Drill, Bench::Hand, Fuel::None, {12, 24, 12}, {150, 120, 40}, 2, 0.004, 0},
+    {"apoc_ore_bin", "Ore Bin", "Heavy storage for materials: a big grid (8 by 24). On a vehicle the drills fill it; at a base it is your stockpile. Open it like any storage.", PartKind::Bin, Bench::Hand, Fuel::None, {12, 12, 12}, {110, 100, 80}, 0, 0.01, 0},
 };
 inline constexpr int kPartCount = int(sizeof(kParts) / sizeof(kParts[0]));
 inline const PartDef* part_def(const std::string& id) {
@@ -989,8 +1001,8 @@ inline constexpr RecipeRow kRecipes[] = {
     {"apoc_biofuel", 1, Bench::Refinery, 30, false, 1, "apoc_log:3"},
     // gunsmith
     {"apoc_pipe_shotgun", 1, Bench::Gunsmith, 30, false, 1, "apoc_steel:4,apoc_planks:2"},
-    {"apoc_zip_pistol", 1, Bench::Gunsmith, 40, true, 2, "apoc_steel:5,apoc_plastic:2"},
-    {"apoc_scrap_rifle", 1, Bench::Gunsmith, 50, true, 2, "apoc_steel:8,apoc_planks:3"},
+    {"apoc_zip_pistol", 1, Bench::Gunsmith, 40, true, 2, "apoc_steel:3,apoc_gun_spring:1,apoc_plastic:2"},
+    {"apoc_scrap_rifle", 1, Bench::Gunsmith, 50, true, 2, "apoc_gun_barrel:1,apoc_steel:4,apoc_planks:3,apoc_gun_spring:1"},
     // stove
     {"apoc_cooked_meat", 1, Bench::Stove, 15, false, 0, "meat:1"},
     {"apoc_stew", 1, Bench::Stove, 20, false, 0, "apoc_potato:2,apoc_tomato:1,apoc_clean_water:1"},
@@ -1012,6 +1024,23 @@ inline constexpr RecipeRow kRecipes[] = {
     {"apoc_wall_composite", 1, Bench::FabLab, 40, false, 4, "apoc_composite_plate:1,apoc_concrete:6,apoc_steel:4"},
     {"apoc_gate_servo", 1, Bench::FabLab, 60, false, 4, "apoc_servo_actuator:1,apoc_steel:10,apoc_wiring:4,apoc_lubricant:1"},
     {"apoc_gen_reactor", 1, Bench::FabLab, 150, false, 5, "apoc_reactor_core:1,apoc_military_alloy:4,apoc_circuit_core:2,apoc_steel:16,apoc_copper:10"},
+    // gunsmithing (APOC_GUN): cartridge metals at the Forge; gun parts at the Machine Shop (powered, faster) or the
+    // Gunsmith Bench (no power, slower). Every stock gun is then built from parts (auto_recipe), every calibre loaded
+    // from gunpowder, brass and lead.
+    {"apoc_brass", 2, Bench::Forge, 10, false, 1, "apoc_copper:2,apoc_scrap_metal:1"},
+    {"apoc_lead", 2, Bench::Forge, 10, false, 1, "apoc_scrap_metal:3,apoc_charcoal:1"},
+    {"apoc_gun_barrel", 1, Bench::MachineShop, 25, false, 2, "apoc_steel:2,apoc_lubricant:1"},
+    {"apoc_gun_barrel", 1, Bench::Gunsmith, 45, false, 2, "apoc_steel:3"},
+    {"apoc_gun_receiver", 1, Bench::MachineShop, 35, false, 2, "apoc_steel:3,apoc_lubricant:1"},
+    {"apoc_gun_receiver", 2, Bench::Gunsmith, 60, true, 3, "apoc_military_alloy:1,apoc_steel:2"},
+    {"apoc_gun_stock", 1, Bench::Workbench, 10, false, 1, "apoc_planks:2,apoc_scrap_metal:1"},
+    {"apoc_gun_stock", 1, Bench::Gunsmith, 15, false, 1, "apoc_plastic:2,apoc_steel:1"},
+    {"apoc_gun_spring", 3, Bench::MachineShop, 10, false, 1, "apoc_steel:1"},
+    {"apoc_gun_spring", 2, Bench::Gunsmith, 15, false, 1, "apoc_steel:1"},
+    // vehicle mining (anyapocalypse_drills.h): the drill head is machined, the bin welded or nailed up
+    {"apoc_drill_head", 1, Bench::MachineShop, 90, true, 2, "apoc_steel:16,apoc_lubricant:2,apoc_rubber:1,apoc_scrap_metal:6"},
+    {"apoc_ore_bin", 1, Bench::Forge, 25, false, 0, "apoc_steel:4,apoc_scrap_metal:8"},
+    {"apoc_ore_bin", 1, Bench::Workbench, 20, false, 0, "apoc_planks:10,apoc_scrap_metal:4"},
 };
 // Stock definitions our own recipes make (not otherwise craftable: clothing is loot-only in auto_recipe). The stock
 // Ballistic Vest is the game's own plate carrier: bullets and melee hits on its plates do no damage.
@@ -1063,6 +1092,59 @@ inline bool wears(const Entry& e) {
            contains(e.cls, "pump") || contains(e.cls, "wheel") || contains(e.cls, "motor");
 }
 
+// APOC_GUN: the stock gun families by class, for what a gun is built from.
+enum class GunFamily { Pistol, Smg, Shotgun, Rifle, Sniper, MachineGun };
+inline GunFamily gun_family(const std::string& cls) {
+    if (contains(cls, "shotgun")) return GunFamily::Shotgun;
+    if (contains(cls, "machine_gun") || contains(cls, "mg3") || contains(cls, "squad_automatic")) return GunFamily::MachineGun;
+    if (contains(cls, "sniper")) return GunFamily::Sniper;
+    if (contains(cls, "submachine")) return GunFamily::Smg;
+    if (contains(cls, "pistol") || contains(cls, "revolver")) return GunFamily::Pistol;
+    return GunFamily::Rifle;
+}
+// A stock gun from parts: barrel, receiver and springs, a stock for long guns; lubricant from tier 3, military alloy
+// in the top tiers. Quality rolls; needs a blueprint.
+inline void gun_recipe(const Entry& e, Recipe& r) {
+    int t = std::max(0, std::min(5, int(e.tech_tier)));
+    GunFamily f = gun_family(e.cls);
+    int barrels = f == GunFamily::MachineGun ? 2 : 1;
+    int springs = f == GunFamily::Pistol || f == GunFamily::Shotgun ? 1 : f == GunFamily::MachineGun ? 3 : 2;
+    bool stock = f != GunFamily::Pistol;
+    r.bench = Bench::Gunsmith;
+    r.inputs = {{"apoc_gun_barrel", barrels}, {"apoc_gun_receiver", 1}, {"apoc_gun_spring", springs}};
+    if (stock) r.inputs.push_back({"apoc_gun_stock", 1});
+    if (f == GunFamily::Pistol) r.inputs.push_back({"apoc_plastic", 1});   // the grip
+    if (t >= 3) r.inputs.push_back({"apoc_lubricant", 1});
+    if (t >= 4) r.inputs.push_back({"apoc_military_alloy", t >= 5 ? 2 : 1});
+    r.seconds = 40 + 15 * t; r.quality = true; r.blueprint = true;
+}
+// The stock calibres (ammo box id -> rounds a box holds, what one box takes). Unknown boxes: a pistol-ish default.
+struct Calibre { const char* key; int rounds; int powder, brass, lead, steel, plastic; int tier; };
+inline constexpr Calibre kCalibres[] = {
+    {"9mm", 30, 1, 1, 1, 0, 0, 1},
+    {"357", 30, 2, 1, 1, 0, 0, 1},
+    {"45_", 30, 2, 1, 2, 0, 0, 2},
+    {"556", 20, 2, 2, 1, 1, 0, 3},
+    {"762", 20, 3, 2, 1, 1, 0, 3},
+    {"308", 20, 3, 2, 2, 0, 0, 2},
+    {"12_gauge", 12, 2, 1, 3, 0, 1, 1},   // shells: a plastic hull, a brass head, lead shot
+};
+inline const Calibre* calibre_of(const std::string& id) {
+    for (const auto& c : kCalibres) if (id.rfind(c.key, 0) == 0 || contains(id, c.key)) return &c;
+    return nullptr;
+}
+inline void ammo_recipe(const Entry& e, Recipe& r) {
+    static constexpr Calibre fallback{"", 20, 2, 1, 1, 0, 0, 2};
+    const Calibre* c = calibre_of(e.id);
+    if (!c) c = &fallback;
+    r.bench = Bench::Gunsmith; r.count = c->rounds; r.seconds = 12;
+    r.inputs = {{"apoc_gunpowder", c->powder}, {"apoc_brass", c->brass}, {"apoc_lead", c->lead}};
+    if (c->steel) r.inputs.push_back({"apoc_steel", c->steel});      // steel cores (rifle)
+    if (c->plastic) r.inputs.push_back({"apoc_plastic", c->plastic});
+    r.tier = std::max(r.tier, c->tier);
+    r.blueprint = c->tier >= 3;
+}
+
 // A recipe for one stock part or item (Nate: everything findable, most things craftable too). Bench and cost come
 // from its category and class, the amount from its loot tier and size. Returns false for things that stay
 // loot-only: clothing, keys, journals, maps, the vehicle editor's own tools, mod-test items and furniture.
@@ -1100,10 +1182,19 @@ inline bool auto_recipe(const Entry& e, Recipe& r) {
         return true;
     }
     const std::string& k = e.cls;
-    if (k == "ammo_box") { r.bench = Bench::Gunsmith; r.count = 1; add("apoc_gunpowder", 1); add("apoc_copper", 1); add("apoc_scrap_metal", 1); r.seconds = 8; r.blueprint = t >= 3; return true; }
-    if (k.rfind("gun_magazine", 0) == 0) { r.bench = Bench::Gunsmith; add("apoc_steel", 1); r.seconds = 10; return true; }
+    // APOC_GUN: every stock calibre is loaded at the Gunsmith Bench from gunpowder, brass and lead (ammo_recipe below);
+    // the recipe's count is rounds, one box of the stock size. Shells for the vehicle cannons too.
+    if (k == "ammo_box") { ammo_recipe(e, r); return true; }
+    if (contains(e.id, "shell") && k == "component_accessory") {
+        r.bench = Bench::Gunsmith; r.inputs = {{"apoc_gunpowder", 6}, {"apoc_brass", 4}, {"apoc_steel", 3}}; r.seconds = 40; r.blueprint = true; return true;
+    }
+    // Attachments: silencers (no class in the stock file) from a barrel's steel and springs; magazines need springs.
+    if (contains(e.id, "silencer")) {
+        r.bench = Bench::Gunsmith; r.inputs = {{"apoc_steel", t >= 5 ? 3 : 2}, {"apoc_gun_spring", 1}, {"apoc_rubber", 1}}; r.seconds = 30; r.blueprint = true; return true;
+    }
+    if (k.rfind("gun_magazine", 0) == 0) { r.bench = Bench::Gunsmith; r.inputs = {{"apoc_steel", t >= 4 ? 2 : 1}, {"apoc_gun_spring", 1}}; r.seconds = 10; return true; }
     if (k.rfind("gun_sight", 0) == 0 || k == "laser_sight" || k == "component_accessory") { r.bench = Bench::Gunsmith; add("apoc_glass", 1); add("apoc_steel", 1); if (t >= 3) add("apoc_electronics", 1); r.seconds = 20; r.blueprint = true; return true; }
-    if (k.rfind("gun_", 0) == 0) { r.bench = Bench::Gunsmith; add("apoc_steel", 5); add("apoc_planks", 1); r.seconds = 60; r.quality = true; r.blueprint = true; return true; }
+    if (k.rfind("gun_", 0) == 0) { gun_recipe(e, r); return true; }
     if (k.rfind("melee", 0) == 0) { r.bench = Bench::Workbench; add("apoc_steel", 2); add("apoc_planks", 1); r.seconds = 10; r.blueprint = t >= 3; return true; }
     if (k == "bandage") { r.bench = Bench::Hand; r.inputs = {{"apoc_cloth", 2}}; r.blueprint = false; return true; }
     if (k == "splint") { r.bench = Bench::Hand; r.inputs = {{"apoc_planks", 1}, {"apoc_cloth", 2}}; r.blueprint = false; return true; }
@@ -2013,13 +2104,20 @@ inline std::string quoted(const std::string& s) {
 inline std::string tier_text(int tier, double spawn) { return std::to_string(spawn > 0 ? tier : 99); }
 inline std::string spawn_text(double spawn) { char b[32]; std::snprintf(b, sizeof b, "%.4f", spawn); return b; }
 
+// APOC_WEIGHT: a bulky material takes more than one cell of a backpack or storage grid (its "inventory" size, as a
+// stock gun's 8 x 3); the description carries its weight. kBulkFootprints off: every stack takes one cell, as before.
+inline constexpr bool kBulkFootprints = true;
+inline std::string kg_text(double kg) { char b[32]; std::snprintf(b, sizeof b, kg < 1 ? "%.2g kg" : kg < 10 ? "%.1f kg" : "%.0f kg", kg); return b; }
 inline std::string material_entry(const std::string& ammo_template, const Material& m) {
-    return clone_entry(ammo_template, {
-        {"id", quoted(m.id)}, {"name", quoted(m.name)}, {"description", quoted(m.text)},
+    std::vector<std::pair<std::string, std::string>> f = {
+        {"id", quoted(m.id)}, {"name", quoted(m.name)}, {"description", quoted(std::string(m.text) + " " + kg_text(m.kg) + " each, a stack of " + std::to_string(m.stack) + ".")},
         {"category", m.kind == MatKind::Crop || m.kind == MatKind::Meal ? "\"food\"" : "\"miscellaneous\""},
         {"gun_magazine_capacity", std::to_string(m.stack)},
         {"tech_tier", tier_text(m.tier, m.spawn)}, {"spawn_probability", spawn_text(m.spawn)}, {"loot_group", quoted(m.loot_group)},
-    });
+    };
+    if (kBulkFootprints && (m.bulk_w > 1 || m.bulk_h > 1))
+        f.push_back({"inventory", "{\"size\": [" + std::to_string(std::max(1, m.bulk_w)) + ", " + std::to_string(std::max(1, m.bulk_h)) + "], \"types\": [], \"grids\": []}"});
+    return clone_entry(ammo_template, f);
 }
 // APOC_VAULT kExtraItems: never world loot (tier 99, spawn 0); an ammo_box clone holds `stack`.
 inline std::string extra_entry(const std::string& tmpl, const ExtraItem& x) {
@@ -2379,6 +2477,7 @@ struct Screen {
     bool panel = false;        // this screen is one part's own menu (opened with the use key), not the Workshop
     bool has_felled = false;   // `felled` came with this message (joiners: felled trees to hide)
     std::vector<Spot> felled;
+    double load_kg = -1;       // APOC_WEIGHT: what the player carries (kg), -1 unknown (an older host)
 };
 inline constexpr int32_t kChannel = 0x41504F43;   // "APOC": far from the game's channels and AnyCareer's
 inline constexpr size_t kMaxMessage = 60 * 1024;
@@ -2391,6 +2490,7 @@ inline std::string encode_screen(const Screen& s) {
     std::string o = "APOC1 S\n";
     o += "H\t" + clean(s.title) + "\t" + clean(s.status) + "\t" + clean(s.footer) + "\n";
     if (!s.target.empty() || s.panel) o += "L\t" + clean(s.target) + "\t" + std::to_string(s.ta) + "\t" + std::to_string(s.tb) + "\t" + (s.panel ? "1" : "0") + "\n";
+    if (s.load_kg >= 0) { char b[48]; std::snprintf(b, sizeof b, "W\t%.2f\n", s.load_kg); o += b; }
     if (s.has_felled) {
         o += "G\n";
         for (const auto& f : s.felled) { if (o.size() > kMaxMessage / 2) break; char b[64]; std::snprintf(b, sizeof b, "F\t%.2f\t%.2f\n", f.x, f.z); o += b; }
@@ -2421,6 +2521,7 @@ inline bool decode_screen(const std::string& text, Screen& s) {
         if (f[0] == "H" && f.size() >= 4) { s.title = f[1]; s.status = f[2]; s.footer = f[3]; }
         else if (f[0] == "L" && f.size() >= 5) { s.target = f[1]; s.ta = std::atoi(f[2].c_str()); s.tb = std::atoi(f[3].c_str()); s.panel = f[4] == "1"; }
         else if (f[0] == "G") s.has_felled = true;
+        else if (f[0] == "W" && f.size() >= 2) { double kg = std::atof(f[1].c_str()); s.load_kg = std::isfinite(kg) && kg >= 0 && kg < 1e5 ? kg : -1; }
         else if (f[0] == "F" && f.size() >= 3 && s.has_felled) s.felled.push_back({std::atof(f[1].c_str()), std::atof(f[2].c_str())});
         else if (f[0] == "T" && f.size() >= 2) s.tabs.push_back({f[1], {}});
         else if (f[0] == "R" && f.size() >= 9 && !s.tabs.empty()) {
