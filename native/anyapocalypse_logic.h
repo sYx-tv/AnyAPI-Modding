@@ -110,9 +110,9 @@ enum class Tool { None, Axe, Pickaxe, Sledge, Chainsaw, Wrench, Grinder, Torch, 
 struct ToolDef {
     const char* id; const char* name; const char* text; const char* template_class; Tool tool; int tier; const char* loot_group; double spawn;
 };
-// The template class sets the look of the swing (melee_axe: the two-handed overhead chop, its own get_item_pose and
-// get_hands_pose; melee_knife and melee_machete: the base one-handed melee pose) and the hit sounds. Damage, reach
-// and swing speed are per item (kMelee below, applied by the client melee hooks in anyapocalypse_mod.cpp).
+// The template class sets the swing's timing, the hand grips (melee_axe: two hands, the right one sliding) and the
+// hit sounds. Damage, reach and swing speed are per item (kMelee below), and so are the hold and the swing (kSwings,
+// the held poses section), both applied by client hooks in anyapocalypse_mod.cpp.
 inline constexpr ToolDef kTools[] = {
     {"apoc_pickaxe", "Pickaxe", "Mines rock and ore. Hit stone and outcrops.", "melee_axe", Tool::Pickaxe, 1, "construction", 0.05},
     {"apoc_sledgehammer", "Sledgehammer", "Breaks rock fast, gives less ore. Also a brutal weapon.", "melee_axe", Tool::Sledge, 1, "construction", 0.05},
@@ -131,7 +131,7 @@ inline constexpr int kToolCount = int(sizeof(kTools) / sizeof(kTools[0]));
 // Player melee runs on the swinging player's own client: the stab routine casts a ray `reach` metres long (stock
 // 1.8 for every class) and reports get_damage() to the host, which applies it unchecked. Stock player damage
 // (atlas, 0.2.0 reference): knife 0.35, machete 0.55, axe 0.75. Swing speed is a multiplier on the class's own
-// animation rate (the class's get_speed slot: 1 = stock); the swing pose itself comes from the template class.
+// animation rate (the class's get_speed slot: 1 = stock). `pose` is the template's grip; the swing is kSwings'.
 enum class Pose { OneHanded, TwoHandedChop };      // base melee pose (knife, machete) | melee_axe chop
 struct MeleeDef { const char* id; double damage; double reach; double speed; Pose pose; };
 inline constexpr double kStockReach = 1.8;
@@ -180,6 +180,286 @@ inline double melee_speed(const MeleeDef& m, double game_speed) {
 inline double melee_reach(const MeleeDef& m) { return clampd(m.reach, kMinReach, kMaxReach); }
 // The pose a class gives (what the item will look like when swung).
 inline Pose pose_of_class(std::string_view cls) { return cls == "melee_axe" ? Pose::TwoHandedChop : Pose::OneHanded; }
+
+// ------------------------------------------------------------------ held poses and swings (client, every PC)
+// How the game poses a held melee item (0.1.27 decompile, the 0.2.0 reference's constants; the hooks live in
+// anyapocalypse_mod.cpp, namespace pose):
+//  * get_item_pose (method slot 56: melee for knife and machete, its own in melee_axe) returns a deferred_transform,
+//    a small expression tree (_m_type +0: world, relative_to_bone, ..., model_space 3, slerp 5, multiply 6) that
+//    build_model_transform evaluates later as base(node) * node._m_transform (+24, a mat34). A model_space node's
+//    result is its _m_transform itself. Proven (static: build_model_transform, model_space, operator_mul).
+//  * The stock pose is a model_space node of the character model: the shoulder at (0.18, 1.54, 0.05) turned by the
+//    view's twist, the hold offset (0, -0.3, 0.32), rotation_x(0.4), then the definition's handheld mesh_transform
+//    (definition +0x200). The axe: chest (0, 1.28, 0), (0, 0.05, 0.4), rotation_z(-0.3), mesh_transform. So the
+//    matrix is where the item mesh sits in the character's model space: y up, z the way the arm reaches (forward),
+//    x the right-hand shoulder side. Proven (static) for the chain; y up, z forward, x right likely (the numbers).
+//  * The swing: m_state (+0x38: idle 0, attack_begin 1, attack 2, attack_backswing 3, attack_end 4) and
+//    m_animation_factor (+0x40, 0..1 in each state; tick_active steps it at 16, 8, 8 and 4 per second times the
+//    class speed). The stock pose slerps rest -> begin -> attack -> rest by them. Proven (static).
+//  * The hands: get_hands_pose (slot 57) places each hand at item_transform * the definition's hand pose
+//    (handheld.poses_primary for the right hand, poses_secondary for the left; the axe slides the right hand
+//    between its two primary poses), and the hand controller passes it the very node get_item_pose returned. So a
+//    changed item pose carries the hands with it. Proven (static: hand_controller, set_hand_r / set_hand_l).
+// So a swing here is a whole item pose in model space: the stock rest pose gives the hand's place and the body's
+// forward; each key moves the right-hand grip point by an offset (metres: right, up, forward, in the body's
+// horizontal frame) and points the item's head absolutely (elevation up from level, azimuth to the right, roll of
+// the profile's top about the head). Our meshes are turned by fit_to_stock so the head is mesh -z and the
+// profile's top mesh -x (anyapocalypse_item_mesh.h), which is what makes absolute aiming possible.
+struct PoseMat { double c[3][3]; double t[3]; };   // the game's mat34: columns v0, v1, v2 (the axes), then t
+inline PoseMat pose_identity() { return PoseMat{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0, 0, 0}}; }
+inline void pose_apply(const PoseMat& m, const double p[3], double out[3]) {
+    for (int i = 0; i < 3; ++i) out[i] = m.c[0][i] * p[0] + m.c[1][i] * p[1] + m.c[2][i] * p[2] + m.t[i];
+}
+inline PoseMat pose_mul(const PoseMat& a, const PoseMat& b) {   // a after b: (a * b) p = a (b p)
+    PoseMat r{};
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) r.c[j][i] = a.c[0][i] * b.c[j][0] + a.c[1][i] * b.c[j][1] + a.c[2][i] * b.c[j][2];
+    pose_apply(a, b.t, r.t);
+    return r;
+}
+inline double pose_det(const PoseMat& m) {
+    const auto& a = m.c;
+    return a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2]) - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2]) + a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2]);
+}
+inline bool pose_finite(const PoseMat& m) {
+    for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) if (!std::isfinite(m.c[j][i]) || std::fabs(m.c[j][i]) > 1e3) return false;
+    for (int i = 0; i < 3; ++i) if (!std::isfinite(m.t[i]) || std::fabs(m.t[i]) > 1e5) return false;
+    return true;
+}
+// A general affine inverse (the mesh_transform may scale). False when singular or not finite.
+inline bool pose_inverse(const PoseMat& m, PoseMat& out) {
+    if (!pose_finite(m)) return false;
+    double d = pose_det(m);
+    if (!(std::fabs(d) > 1e-9)) return false;
+    const auto& a = m.c;   // a[col][row]
+    double inv[3][3];      // inv[row][col] of the 3x3 whose (row r, col c) is a[c][r]
+    inv[0][0] = (a[1][1] * a[2][2] - a[2][1] * a[1][2]) / d; inv[0][1] = (a[2][0] * a[1][2] - a[1][0] * a[2][2]) / d; inv[0][2] = (a[1][0] * a[2][1] - a[2][0] * a[1][1]) / d;
+    inv[1][0] = (a[2][1] * a[0][2] - a[0][1] * a[2][2]) / d; inv[1][1] = (a[0][0] * a[2][2] - a[2][0] * a[0][2]) / d; inv[1][2] = (a[2][0] * a[0][1] - a[0][0] * a[2][1]) / d;
+    inv[2][0] = (a[0][1] * a[1][2] - a[1][1] * a[0][2]) / d; inv[2][1] = (a[1][0] * a[0][2] - a[0][0] * a[1][2]) / d; inv[2][2] = (a[0][0] * a[1][1] - a[1][0] * a[0][1]) / d;
+    for (int c = 0; c < 3; ++c) for (int r = 0; r < 3; ++r) out.c[c][r] = inv[r][c];
+    for (int r = 0; r < 3; ++r) out.t[r] = -(inv[r][0] * m.t[0] + inv[r][1] * m.t[1] + inv[r][2] * m.t[2]);
+    return pose_finite(out);
+}
+// A rotation and a place: unit, square axes, not mirrored.
+inline bool pose_rigid(const PoseMat& m, double tol = 0.03) {
+    if (!pose_finite(m)) return false;
+    for (int j = 0; j < 3; ++j) {
+        double n = std::sqrt(m.c[j][0] * m.c[j][0] + m.c[j][1] * m.c[j][1] + m.c[j][2] * m.c[j][2]);
+        if (std::fabs(n - 1) > tol) return false;
+        for (int k = j + 1; k < 3; ++k) if (std::fabs(m.c[j][0] * m.c[k][0] + m.c[j][1] * m.c[k][1] + m.c[j][2] * m.c[k][2]) > tol) return false;
+    }
+    return pose_det(m) > 1 - 3 * tol;
+}
+
+// One key: where the right-hand grip goes from the stock rest grip (metres: right, up, forward) and where the
+// item's head points (radians: elevation up from level, past pi/2 it tips back over the head; azimuth to the
+// right; roll turns the profile's top from up toward the right).
+struct SwingKey { double off[3]; double elev, azim, roll; };
+enum class Swing { Thrust, Slam, Chop, Saw, Grind, Torch, Turn, Pry, Club, Hack };
+// rest, windup (end of attack_begin), impact (end of attack), recoil (0..1: how far back toward the windup the
+// backswing bounces after a hit), shake (metres, idle and swinging; Hz), left-hand spacing along the handle toward
+// the head for a two-handed hold on a one-handed template (0: one hand; the axe template has its own left hand).
+struct SwingDef {
+    const char* id; Swing swing; const char* name;
+    SwingKey rest, windup, impact; double recoil;
+    double shake_idle, shake_swing, shake_hz; double left_hand;
+};
+inline constexpr double kPoseMaxOffset = 0.35, kPoseMaxReach = 0.45, kPoseMaxShake = 0.012;
+inline constexpr double kPoseMinElev = -1.45, kPoseMaxElev = 2.6, kPoseMaxAzim = 1.2;
+inline constexpr SwingDef kSwings[] = {
+    // Spear: both hands, level and pointing ahead, drawn back then driven straight forward.
+    {"apoc_spear", Swing::Thrust, "thrust",
+     {{-0.08, 0.06, -0.04}, 0.10, -0.12, 0}, {{-0.05, 0.07, -0.20}, 0.12, -0.10, 0}, {{-0.10, 0.08, 0.30}, 0.04, -0.14, 0}, 0.30, 0, 0, 0, 0.40},
+    // The axe template's rest grip is at the chest already (the knife and machete one at the right hip).
+    // Sledgehammer: held up across the body, heaved over the head and brought straight down (slow by its speed).
+    {"apoc_sledgehammer", Swing::Slam, "slam",
+     {{-0.04, -0.04, 0.00}, 0.60, -0.15, 0}, {{-0.02, 0.32, -0.12}, 2.10, -0.05, 0}, {{-0.02, -0.14, 0.28}, -0.60, -0.05, 0}, 0.12, 0, 0, 0, 0},
+    // Pickaxe: like the axe, overhead and down, a shorter lift and the point driven in.
+    {"apoc_pickaxe", Swing::Chop, "chop",
+     {{-0.03, -0.02, 0.02}, 0.70, -0.15, 0}, {{-0.02, 0.26, -0.08}, 1.85, -0.05, 0}, {{-0.02, -0.08, 0.30}, -0.35, -0.05, 0}, 0.25, 0, 0, 0, 0},
+    // Chainsaw: both hands, held out level, pushed into the cut; it buzzes in the hands.
+    {"apoc_chainsaw", Swing::Saw, "saw",
+     {{-0.12, 0.02, 0.10}, -0.05, -0.08, 0}, {{-0.12, 0.06, 0.02}, 0.08, -0.08, 0}, {{-0.12, -0.02, 0.24}, -0.15, -0.08, 0}, 0.20, 0.0025, 0.006, 38, 0.28},
+    // Angle grinder: both hands at the chest, pressed forward, a light buzz while cutting.
+    {"apoc_angle_grinder", Swing::Grind, "grind",
+     {{-0.14, 0.12, 0.08}, -0.10, -0.10, 0}, {{-0.14, 0.14, 0.00}, -0.05, -0.10, 0}, {{-0.14, 0.10, 0.20}, -0.25, -0.10, 0}, 0.20, 0.001, 0.003, 45, 0.16},
+    // Cutting torch: both hands at the chest, the nozzle eased forward onto the work.
+    {"apoc_cutting_torch", Swing::Torch, "torch",
+     {{-0.12, 0.12, 0.06}, -0.05, -0.10, 0}, {{-0.12, 0.13, 0.00}, 0.00, -0.10, 0}, {{-0.12, 0.10, 0.16}, -0.20, -0.10, 0}, 0.15, 0, 0, 0, 0.22},
+    // One hand. Wrench: a short turn of the wrist, head up, rolled through the stroke.
+    {"apoc_wrench_set", Swing::Turn, "turn",
+     {{0.00, 0.00, 0.00}, 0.50, 0.00, 0}, {{0.04, 0.10, -0.05}, 1.10, 0.05, 0.30}, {{-0.06, -0.04, 0.18}, -0.10, -0.10, -0.20}, 0.30, 0, 0, 0, 0},
+    // Pry bar: drawn back and jabbed forward and down, as into a seam.
+    {"apoc_pry_bar", Swing::Pry, "pry",
+     {{0.00, 0.00, 0.00}, 0.40, 0.00, 0}, {{0.02, 0.08, -0.10}, 0.90, 0.00, 0}, {{-0.04, -0.06, 0.26}, -0.30, -0.05, 0}, 0.35, 0, 0, 0, 0},
+    // Pipe club: carried up, cocked back to the right and swept across to the left.
+    {"apoc_pipe_club", Swing::Club, "club",
+     {{0.02, 0.04, -0.02}, 0.90, 0.10, 0}, {{0.12, 0.14, -0.08}, 1.40, 0.60, 0}, {{-0.18, -0.04, 0.18}, 0.10, -0.60, 0}, 0.20, 0, 0, 0, 0},
+    // Cleaver: raised high and hacked down in front.
+    {"apoc_cleaver", Swing::Hack, "hack",
+     {{0.00, 0.00, 0.00}, 0.45, 0.05, 0}, {{0.03, 0.16, -0.06}, 1.50, 0.10, 0}, {{-0.04, -0.12, 0.20}, -0.40, -0.05, 0}, 0.25, 0, 0, 0, 0},
+};
+inline constexpr int kSwingCount = int(sizeof(kSwings) / sizeof(kSwings[0]));
+inline const SwingDef* swing_def(std::string_view id) {
+    for (const auto& s : kSwings) if (id == s.id) return &s;
+    return nullptr;
+}
+inline int swing_index(std::string_view id) {
+    for (int i = 0; i < kSwingCount; ++i) if (id == kSwings[i].id) return i;
+    return -1;
+}
+// The swing's progress, 0..4 (rest, windup, impact, backswing done, rest again), from the melee state and its
+// factor; -1 for anything else (the caller leaves the stock pose).
+inline double swing_phase(int state, double factor) {
+    if (state < 0 || state > 4 || !std::isfinite(factor)) return -1;
+    if (state == 0) return 0;
+    return (state - 1) + clampd(factor, 0, 1);
+}
+inline SwingKey clamp_key(SwingKey k) {
+    double n2 = 0;
+    for (double& o : k.off) { o = std::isfinite(o) ? clampd(o, -kPoseMaxOffset, kPoseMaxOffset) : 0; n2 += o * o; }
+    if (n2 > kPoseMaxReach * kPoseMaxReach) { double s = kPoseMaxReach / std::sqrt(n2); for (double& o : k.off) o *= s; }
+    k.elev = std::isfinite(k.elev) ? clampd(k.elev, kPoseMinElev, kPoseMaxElev) : 0;
+    k.azim = std::isfinite(k.azim) ? clampd(k.azim, -kPoseMaxAzim, kPoseMaxAzim) : 0;
+    k.roll = std::isfinite(k.roll) ? clampd(k.roll, -3.2, 3.2) : 0;
+    return k;
+}
+inline SwingKey lerp_key(const SwingKey& a, const SwingKey& b, double u) {
+    SwingKey k;
+    for (int i = 0; i < 3; ++i) k.off[i] = a.off[i] + (b.off[i] - a.off[i]) * u;
+    k.elev = a.elev + (b.elev - a.elev) * u; k.azim = a.azim + (b.azim - a.azim) * u; k.roll = a.roll + (b.roll - a.roll) * u;
+    return k;
+}
+inline double ease(double u) { u = clampd(u, 0, 1); return u * u * (3 - 2 * u); }
+// The key at a phase (swing_phase), plus the shake at `seconds` (any running clock). Always clamped.
+inline SwingKey swing_key(const SwingDef& s, double phase, double seconds = 0) {
+    SwingKey k = s.rest;
+    if (phase > 0 && phase <= 1) k = lerp_key(s.rest, s.windup, ease(phase));
+    else if (phase > 1 && phase <= 2) k = lerp_key(s.windup, s.impact, ease(phase - 1));
+    else if (phase > 2 && phase <= 3) k = lerp_key(s.impact, s.windup, clampd(s.recoil, 0, 1) * std::sin(3.14159265358979 * (phase - 2)));
+    else if (phase > 3 && phase <= 4) k = lerp_key(s.impact, s.rest, ease(phase - 3));
+    double amp = clampd(phase > 0 ? s.shake_swing : s.shake_idle, 0, kPoseMaxShake);
+    if (amp > 0 && s.shake_hz > 0 && std::isfinite(seconds)) {
+        double w = 2 * 3.14159265358979 * s.shake_hz * std::fmod(seconds, 1000.0);
+        k.off[0] += amp * std::sin(w); k.off[1] += amp * std::sin(1.37 * w + 1.1); k.off[2] += amp * std::sin(0.71 * w + 2.3);
+    }
+    return clamp_key(k);
+}
+// The body's horizontal frame from the stock grip frame (the item matrix without its mesh_transform): forward is
+// the way the grip frame's z reaches, flattened; up is the model's y.
+struct PoseFrame { double right[3], up[3], fwd[3]; };
+inline PoseFrame body_frame(const PoseMat& grip) {
+    PoseFrame f{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    double x = grip.c[2][0], z = grip.c[2][2], n = std::sqrt(x * x + z * z);
+    if (!(n > 0.2) || !std::isfinite(n)) return f;   // grip z nearly vertical or junk: the model's own axes
+    f.fwd[0] = x / n; f.fwd[1] = 0; f.fwd[2] = z / n;
+    f.right[0] = f.fwd[2]; f.right[1] = 0; f.right[2] = -f.fwd[0];   // up x forward
+    return f;
+}
+inline void cross3(const double a[3], const double b[3], double o[3]) {
+    o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0];
+}
+// The item's matrix for a key: `rest` is the stock rest pose (model space, the mesh's matrix), `mesh` the
+// definition's handheld mesh_transform (null when unreadable: the rest pose's own axes are used for the frame),
+// `grip` the right hand's place on the mesh (its first hand pose; zero when unknown). The grip point moves by the
+// key's offset and the head (mesh -z) and profile top (mesh -x) point where the key says. False (leave the stock
+// pose) when the inputs aren't a sane pose. A mesh_transform's scale along the mesh axes is kept.
+inline bool held_pose(const PoseMat& rest, const PoseMat* mesh, const double grip_in[3], const SwingKey& key_in, PoseMat& out) {
+    if (!pose_finite(rest)) return false;
+    // A mesh_transform may scale the mesh along its own axes: keep each axis's length, check the directions.
+    double sc[3];
+    PoseMat unit = rest;
+    for (int j = 0; j < 3; ++j) {
+        sc[j] = std::sqrt(rest.c[j][0] * rest.c[j][0] + rest.c[j][1] * rest.c[j][1] + rest.c[j][2] * rest.c[j][2]);
+        if (!(sc[j] > 0.2 && sc[j] < 5)) return false;
+        for (int i = 0; i < 3; ++i) unit.c[j][i] /= sc[j];
+    }
+    if (!pose_rigid(unit, 0.05)) return false;
+    PoseMat grip_frame = rest, inv;
+    if (mesh && pose_inverse(*mesh, inv)) grip_frame = pose_mul(rest, inv);
+    if (!pose_finite(grip_frame)) return false;
+    PoseFrame f = body_frame(grip_frame);
+    SwingKey k = clamp_key(key_in);
+    double g[3] = {0, 0, 0};
+    if (grip_in) {
+        double n = std::sqrt(grip_in[0] * grip_in[0] + grip_in[1] * grip_in[1] + grip_in[2] * grip_in[2]);
+        if (std::isfinite(n) && n < 0.8) for (int i = 0; i < 3; ++i) g[i] = grip_in[i];
+    }
+    double ce = std::cos(k.elev), se = std::sin(k.elev), ca = std::cos(k.azim), sa = std::sin(k.azim);
+    double d[3] = {ce * sa, se, ce * ca};          // head, in (right, up, forward)
+    double u0[3] = {-se * sa, ce, -se * ca};       // d's derivative in elevation: the profile's top at no roll
+    double s[3]; cross3(u0, d, s);                 // to the right of the head
+    double cr = std::cos(k.roll), sr = std::sin(k.roll);
+    double u[3] = {cr * u0[0] + sr * s[0], cr * u0[1] + sr * s[1], cr * u0[2] + sr * s[2]};
+    auto model = [&](const double v[3], double o[3]) { for (int i = 0; i < 3; ++i) o[i] = f.right[i] * v[0] + f.up[i] * v[1] + f.fwd[i] * v[2]; };
+    double D[3], U[3], O[3];
+    model(d, D); model(u, U); model(k.off, O);
+    PoseMat r{};
+    for (int i = 0; i < 3; ++i) { r.c[2][i] = -D[i]; r.c[0][i] = -U[i]; }
+    cross3(r.c[2], r.c[0], r.c[1]);
+    if (!pose_rigid(r, 1e-6)) return false;
+    for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) r.c[j][i] *= sc[j];
+    double q[3];
+    pose_apply(rest, g, q);                        // the stock grip point
+    for (int i = 0; i < 3; ++i) r.t[i] = q[i] + O[i] - (r.c[0][i] * g[0] + r.c[1][i] * g[1] + r.c[2][i] * g[2]);
+    if (!pose_finite(r)) return false;
+    double moved = 0;
+    for (int i = 0; i < 3; ++i) moved += (r.t[i] - rest.t[i]) * (r.t[i] - rest.t[i]);
+    if (!(std::sqrt(moved) <= kPoseMaxReach + 2 * 0.8 * std::max(sc[0], std::max(sc[1], sc[2])))) return false;   // the item turns about the grip
+    out = r;
+    return true;
+}
+// A second (left) hand for a two-handed swing on a one-handed template: the donor's (the stock axe's) left-hand
+// pose, its rotation as it is, its place set `spacing` metres from our right hand toward the head (mesh -z) with
+// the donor's sideways offset between its hands. The entry unchanged when it already has a left hand; "" when it
+// isn't a JSON object or the donor has no left hand.
+inline std::string with_second_hand(const std::string& entry, const std::string& donor, double spacing) {
+    assetjson::Value v, dv;
+    try { v = assetjson::Parser(entry).parse(); dv = assetjson::Parser(donor).parse(); } catch (const std::exception&) { return {}; }
+    if (v.kind != 'o' || dv.kind != 'o') return {};
+    const assetjson::Value& hh = v.get("handheld");
+    const assetjson::Value& dh = dv.get("handheld");
+    if (hh.kind != 'o' || dh.kind != 'o') return {};
+    const assetjson::Value& sec = hh.get("poses_secondary");
+    if (sec.kind == 'a' && !sec.array.empty()) return entry;
+    const assetjson::Value& dsec = dh.get("poses_secondary");
+    if (dsec.kind != 'a' || dsec.array.empty() || dsec.array[0].kind != 'o') return {};
+    auto t_of = [](const assetjson::Value& pose, double t[3]) {
+        t[0] = t[1] = t[2] = 0;
+        const assetjson::Value& tv = pose.get("transform").get("t");
+        if (tv.kind == 'a' && tv.array.size() == 3) for (int i = 0; i < 3; ++i) if (tv.array[i].kind == 'd') t[i] = tv.array[i].number;
+    };
+    double ours[3], dr[3] = {0, 0, 0}, dl[3];
+    const assetjson::Value& prim = hh.get("poses_primary");
+    if (prim.kind != 'a' || prim.array.empty() || prim.array[0].kind != 'o') return {};
+    t_of(prim.array[0], ours);
+    const assetjson::Value& dprim = dh.get("poses_primary");
+    if (dprim.kind == 'a' && !dprim.array.empty() && dprim.array[0].kind == 'o') t_of(dprim.array[0], dr);
+    const assetjson::Value& left = dsec.array[0];
+    t_of(left, dl);
+    double t[3] = {ours[0] + clampd(dl[0] - dr[0], -0.08, 0.08), ours[1] + clampd(dl[1] - dr[1], -0.08, 0.08), ours[2] - clampd(spacing, 0, 0.6)};
+    auto slice = [&](const assetjson::Value& x) { return donor.substr(x.begin, x.end - x.begin); };
+    char tb[96]; std::snprintf(tb, sizeof tb, "[%.4f, %.4f, %.4f]", t[0], t[1], t[2]);
+    std::string pose = "{\"id\": \"apoc_left\", \"transform\": {";
+    const assetjson::Value& m = left.get("transform").get("m");
+    if (m.kind == 'a' && m.array.size() == 9) pose += "\"m\": " + slice(m) + ", ";
+    pose += std::string("\"t\": ") + tb + "}";
+    const assetjson::Value& p = left.get("pose");
+    if (p.kind == 's') pose += ", \"pose\": " + slice(p);
+    pose += "}";
+    struct Edit { size_t begin, end; std::string text; };
+    std::vector<Edit> edits;
+    std::string added;
+    if (sec.kind != 'n') edits.push_back({sec.begin, sec.end, "[" + pose + "]"}); else added += ", \"poses_secondary\": [" + pose + "]";
+    const assetjson::Value& two = hh.get("is_two_handed");
+    if (two.kind != 'n') edits.push_back({two.begin, two.end, "true"}); else added += ", \"is_two_handed\": true";
+    std::string out = entry;
+    if (!added.empty()) edits.push_back({hh.end - 1, hh.end - 1, hh.object.empty() ? added.substr(2) : added});
+    std::sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.begin > b.begin; });
+    for (const auto& e : edits) out.replace(e.begin, e.end - e.begin, e.text);
+    try { assetjson::Parser(out).parse(); } catch (const std::exception&) { return {}; }
+    return out;
+}
 
 // Improvised guns: clones of a stock gun class (the class sets the handling), cheaper and rougher.
 struct GunDef { const char* id; const char* name; const char* text; const char* template_class; int tier; };

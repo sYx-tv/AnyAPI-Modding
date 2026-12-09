@@ -278,6 +278,7 @@ void load_land(const std::filesystem::path& game) {
 // ================================================================== definition files (background thread, once)
 // Items are clones of stock entries by class (every field kept, a few replaced), so the game's own parser and
 // look apply. Materials clone the ammo box (stacks, counts), tools and guns clone the class named in the table.
+namespace pose { void mark_turned(const std::string& id); }
 std::string stock_entry_of_class(const assetjson::Value& root, const std::string& text, const std::string& cls) {
     for (const auto& def : root.get("definitions").array)
         if (def.kind == 'o' && def.get("class").text == cls) return text.substr(def.begin, def.end - def.begin);
@@ -341,9 +342,10 @@ bool write_items(const std::filesystem::path& game) {
         std::vector<uint8_t> bytes = anylaser::encode_mesh(stock_mesh, mb, name.c_str());
         if (bytes.empty() || !write_text(game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh"), std::string(bytes.begin(), bytes.end()))) return;
         std::string dressed = L::with_look(e, "meshes/components/" + name + ".mesh", hidden, lo, hi);
-        if (!dressed.empty()) { e = dressed; ++looks; }
+        if (!dressed.empty()) { e = dressed; ++looks; if (have_stock) pose::mark_turned(id); }
     };
     for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); dress(m.id, e, anyapocalypse::looks::Fit::Centre); if (!e.empty()) { entries.push_back(e); ++materials; } }
+    std::string axe_entry;   // the stock axe, read once if a two-handed swing needs its left hand
     for (const auto& t : L::kTools) {
         // The table's class first, then any stock melee class (0.1.1: "melee" doesn't exist, so the Pry Bar and Pipe
         // Club were never made).
@@ -351,6 +353,13 @@ bool write_items(const std::filesystem::path& game) {
         for (const char* other : {"melee_machete", "melee_knife", "melee_axe"}) if (tmpl.empty()) tmpl = stock_entry_of_class(root, text, other);
         std::string e = tmpl.empty() ? std::string() : L::tool_entry(tmpl, t);
         dress(t.id, e, std::string(t.template_class) == "melee_axe" && tmpl.find("\"melee_axe\"") != std::string::npos ? anyapocalypse::looks::Fit::HeadFirst : anyapocalypse::looks::Fit::HandleFirst);
+        // A two-handed swing on a one-handed template: the stock axe's left hand, moved onto our handle (logic::with_second_hand).
+        if (const L::SwingDef* sw = L::swing_def(t.id); sw && sw->left_hand > 0 && !e.empty() && tmpl.find("\"melee_axe\"") == std::string::npos) {
+            if (axe_entry.empty()) axe_entry = stock_entry_of_class(root, text, "melee_axe");
+            std::string two = axe_entry.empty() ? std::string() : L::with_second_hand(e, axe_entry, sw->left_hand);
+            if (!two.empty()) e = two;
+            log(two.empty() ? 1 : 0, "APOC_POSE id=%s left hand %s", t.id, two.empty() ? "not added (no stock axe left hand), one-handed" : "added from the stock axe");
+        }
         if (!e.empty()) { entries.push_back(e); ++tools; } else log(1, "APOC_ITEMS tool=%s skipped (no stock %s)", t.id, t.template_class);
     }
     for (const auto& g : L::kGuns) {
@@ -2889,10 +2898,148 @@ void remove() {
 }
 }  // namespace melee
 
+// ================================================================== held poses and swings (client, every PC)
+// Each tool and weapon its own hold and swing (Nate 2026-12-09: "we need animations for each new item", "held
+// wrong"). The game poses a held melee item in code: get_item_pose returns a deferred_transform, here always a
+// model_space node whose matrix (+24) is where the item mesh sits in the character's model space, and the hands
+// are put at that node times the definition's hand poses (the frame and the proof: the pose section of
+// anyapocalypse_logic.h). For our items the hook asks the stock code for its rest pose (a copy of the item with the
+// swing state at idle), then replaces the matrix with ours for the live swing state (logic::held_pose). Anything
+// that doesn't look right leaves the stock pose, and an item that ever fails stays stock.
+namespace pose {
+constexpr ptrdiff_t melee_state = 0x38, melee_factor = 0x40, melee_size = 136;   // client_scene.item_world.melee
+constexpr ptrdiff_t def_mesh_transform = 0x1f8 + 8, def_poses_primary = 0x1f8 + 104;   // m_handheld (0x1f8)
+constexpr ptrdiff_t hand_pose_transform = 16;                                            // hand_pose (120 bytes)
+constexpr ptrdiff_t dt_type = 0, dt_transform = 24, dt_size = 152;                   // deferred_transform
+constexpr int32_t dt_model_space = 3;
+static_assert(sizeof(L::PoseMat) == 96 && sizeof(Mat34) == 96, "mat34");
+using pose_t = void* (*)(void* ret, const uint8_t* self, const void* ads);
+
+anymaker::cell_hook h_melee, h_axe;
+std::atomic<bool> g_look_turned[L::kSwingCount];   // set at item build: the look went through fit_to_stock
+std::atomic<uint32_t> g_logged{0}, g_failed{0};     // bits by swing index
+std::atomic<int> g_fail_logs{12};
+
+void mark_turned(const std::string& id) {
+    int i = L::swing_index(id);
+    if (i >= 0) g_look_turned[i] = true;
+}
+// Which of ours a live melee item is (swing index), or -1. Cached per thread on the definition pointer.
+int swing_of(const uint8_t* self, const uint8_t** def_out) {
+    if (!anymaker::readable(self, size_t(melee_size))) return -1;
+    const uint8_t* def = rd<const uint8_t*>(self, melee::client_item_definition);
+    *def_out = def;
+    thread_local const uint8_t* t_def = nullptr;
+    thread_local int t_idx = -1;
+    if (def && def == t_def) return t_idx;
+    int idx = -1;
+    if (def && anymaker::readable(def, size_t(def_poses_primary + sizeof(anymaker::gc_vector_raw)))) {
+        std::string id = read_string(def + off::item_id);
+        if (id.rfind("apoc_", 0) == 0) idx = L::swing_index(id);
+    }
+    t_def = def; t_idx = idx;
+    return idx;
+}
+double seconds_now() {
+    static LARGE_INTEGER freq{};
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER c{}; QueryPerformanceCounter(&c);
+    return freq.QuadPart ? double(c.QuadPart % (freq.QuadPart * 100000)) / double(freq.QuadPart) : 0;
+}
+void fail(int idx, const char* cls, const char* why) {
+    if (idx >= 0) g_failed.fetch_or(1u << idx);
+    if (g_fail_logs.fetch_sub(1) > 0) log(1, "APOC_POSE id=%s class=%s left stock: %s", idx >= 0 ? L::kSwings[idx].id : "?", cls, why);
+}
+// Before the stock call: ours, allowed, and a copy of the item at rest to ask the stock code with.
+struct Call { int idx = -1; int state = 0; double factor = 0; const uint8_t* def = nullptr; };
+bool prepare(const uint8_t* self, uint8_t* copy, Call& c) {
+    int idx = swing_of(self, &c.def);
+    if (idx < 0 || !g_look_turned[idx] || (g_failed.load() & (1u << idx))) return false;
+    c.idx = idx;
+    std::memcpy(copy, self, size_t(melee_size));
+    c.state = rd<int32_t>(self, melee_state);
+    c.factor = rd<double>(self, melee_factor);
+    int32_t idle = 0; double zero = 0;
+    std::memcpy(copy + melee_state, &idle, 4);
+    std::memcpy(copy + melee_factor, &zero, 8);
+    return true;
+}
+// After it: `ret` holds the stock rest pose; make it ours.
+bool finish(uint8_t* ret, const Call& c, const char* cls) {
+    const L::SwingDef& s = L::kSwings[c.idx];
+    if (!anymaker::readable(ret, size_t(dt_size))) { fail(c.idx, cls, "result unreadable"); return false; }
+    if (rd<int32_t>(ret, dt_type) != dt_model_space) { fail(c.idx, cls, "rest pose not a model_space node"); return false; }
+    L::PoseMat rest; std::memcpy(&rest, ret + dt_transform, sizeof rest);
+    L::PoseMat mesh; bool have_mesh = false;
+    double grip[3] = {0, 0, 0};
+    if (c.def && anymaker::readable(c.def, size_t(def_poses_primary + sizeof(anymaker::gc_vector_raw)))) {
+        std::memcpy(&mesh, c.def + def_mesh_transform, sizeof mesh);
+        have_mesh = L::pose_finite(mesh);
+        anymaker::gc_vector_raw v; std::memcpy(&v, c.def + def_poses_primary, sizeof v);
+        struct HandPose { uint8_t b[120]; };
+        if (v.element_size == sizeof(HandPose) && v.count > 0 && v.count <= 64 && anymaker::readable(v.buffer, size_t(v.capacity) * sizeof(HandPose)))
+            if (const HandPose* p = v.at<HandPose>(0)) {
+                L::PoseMat hp; std::memcpy(&hp, p->b + hand_pose_transform, sizeof hp);
+                if (L::pose_finite(hp)) for (int i = 0; i < 3; ++i) grip[i] = hp.t[i];
+            }
+    }
+    double phase = L::swing_phase(c.state, c.factor);
+    if (phase < 0) return true;   // an unknown state: the stock rest pose this frame
+    L::SwingKey k = L::swing_key(s, phase, seconds_now());
+    L::PoseMat out;
+    if (!L::held_pose(rest, have_mesh ? &mesh : nullptr, grip, k, out)) { fail(c.idx, cls, "rest pose not rigid"); return false; }
+    std::memcpy(ret + dt_transform, &out, sizeof out);
+    if (!(g_logged.fetch_or(1u << c.idx) & (1u << c.idx))) {
+        L::PoseMat grip_frame = rest, inv;
+        if (have_mesh && L::pose_inverse(mesh, inv)) grip_frame = L::pose_mul(rest, inv);
+        L::PoseFrame f = L::body_frame(grip_frame);
+        double q[3]; L::pose_apply(rest, grip, q);
+        log(0, "APOC_POSE id=%s class=%s swing=%s hands=%s rest grip=(%.2f %.2f %.2f) forward=(%.2f %.2f %.2f) stock head=(%.2f %.2f %.2f) mesh=%d",
+            s.id, cls, s.name, s.left_hand > 0 || std::string(cls) == "axe" ? "two" : "one", q[0], q[1], q[2], f.fwd[0], f.fwd[1], f.fwd[2],
+            -rest.c[2][0], -rest.c[2][1], -rest.c[2][2], have_mesh ? 1 : 0);
+    }
+    return true;
+}
+void* run(anymaker::cell_hook& h, void* ret, uint8_t* self, const void* ads, const char* cls) {
+    auto orig = reinterpret_cast<pose_t>(h.original);
+    if (!orig) return ret;
+    alignas(16) uint8_t copy[melee_size];
+    Call c;
+    bool ours = false;
+    if (!g_stop && ret && self) { APOC_TRY { ours = prepare(self, copy, c); } APOC_EXCEPT { ours = false; } }
+    void* r = orig(ret, ours ? copy : self, ads);
+    if (ours && !g_stop) { APOC_TRY { finish(static_cast<uint8_t*>(ret), c, cls); } APOC_EXCEPT { fail(c.idx, cls, "fault"); } }
+    return r;
+}
+void* hk_melee(void* ret, uint8_t* self, const void* ads) { return run(h_melee, ret, self, ads, "melee"); }
+void* hk_axe(void* ret, uint8_t* self, const void* ads) { return run(h_axe, ret, self, ads, "axe"); }
+void install() {
+    struct { const anymaker::func_desc& d; anymaker::cell_hook& h; void* fn; const char* what; } hooks[] = {
+        {bind::melee_get_item_pose, h_melee, (void*)&hk_melee, "melee"},
+        {bind::axe_get_item_pose, h_axe, (void*)&hk_axe, "melee_axe"},
+    };
+    std::string line;
+    for (auto& k : hooks) {
+        void* fn = route::function(k.d);
+        void** cell = route::cell(k.d);
+        bool ok = fn && melee::cell_holds(cell, fn) && k.h.install(cell, k.fn);
+        line += std::string(" ") + k.what + "=" + (ok ? "1" : "0");
+    }
+    std::string table;
+    for (const auto& s : L::kSwings) table += std::string(" ") + (s.id + 5) + "=" + s.name;
+    log(h_melee.cell || h_axe.cell ? 0 : 1, "APOC_HOOK item_pose%s (our items only; swings:%s)", line.c_str(), table.c_str());
+}
+void remove() {
+    h_melee.remove((void*)&hk_melee);
+    h_axe.remove((void*)&hk_axe);
+}
+}  // namespace pose
+
 // ================================================================== install (background thread)
 void remove_hooks() {
     steamglue::remove();
     melee::remove();
+    pose::remove();
     h_veg_client.remove((void*)&hk_veg_client);
     h_veg_server.remove((void*)&hk_veg_server);
     h_loot.remove((void*)&hk_loot);
@@ -2984,6 +3131,7 @@ void install() {
             log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
         }
         melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
+        pose::install();    // client held poses: each tool and weapon its own hold and swing (every PC)
         steamglue::install();   // modular steam: contents and shaft functions, the impeller tick (host)
         waterglue::install();   // water: the weather read, on the steam glue's content and shaft functions (host)
         {   // Stripped props break and go (needs gathering's raycast); damage first is optional.

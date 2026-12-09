@@ -361,6 +361,163 @@ int main() {
         CHECK(std::fabs(melee_speed(*sledge, 2.0) - 1.3) < 1e-12 && melee_speed(*sledge, 0) == 0);
         CHECK(pose_of_class("melee_axe") == Pose::TwoHandedChop && pose_of_class("melee_knife") == Pose::OneHanded);
     }
+    {   // held poses and swings: the matrix maths, the table, the swing phase, the pose, the left hand
+        auto near = [](double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= eps; };
+        auto same = [&](const PoseMat& a, const PoseMat& b, double eps = 1e-9) {
+            for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) if (!near(a.c[j][i], b.c[j][i], eps)) return false;
+            for (int i = 0; i < 3; ++i) if (!near(a.t[i], b.t[i], eps)) return false;
+            return true;
+        };
+        auto rot_y = [](double a, const double t[3]) { PoseMat m{{{std::cos(a), 0, -std::sin(a)}, {0, 1, 0}, {std::sin(a), 0, std::cos(a)}}, {t[0], t[1], t[2]}}; return m; };
+        auto rot_x = [](double a) { PoseMat m{{{1, 0, 0}, {0, std::cos(a), std::sin(a)}, {0, -std::sin(a), std::cos(a)}}, {0, 0, 0}}; return m; };
+        // maths: identity, a after b, the inverse, what counts as rigid
+        const double t0[3] = {0.18, 1.24, 0.37};
+        PoseMat a = pose_mul(rot_y(0.3, t0), rot_x(0.4)), inv;
+        CHECK(same(pose_mul(a, pose_identity()), a) && same(pose_mul(pose_identity(), a), a));
+        const double p[3] = {0.1, -0.2, 0.3};
+        double ab[3], b1[3], b2[3];
+        pose_apply(pose_mul(a, rot_x(0.7)), p, ab); pose_apply(rot_x(0.7), p, b1); pose_apply(a, b1, b2);
+        CHECK(near(ab[0], b2[0]) && near(ab[1], b2[1]) && near(ab[2], b2[2]));
+        CHECK(pose_inverse(a, inv) && same(pose_mul(a, inv), pose_identity(), 1e-12) && same(pose_mul(inv, a), pose_identity(), 1e-12));
+        PoseMat scaled = a; for (auto& c : scaled.c) for (double& x : c) x *= 2;
+        CHECK(pose_inverse(scaled, inv) && same(pose_mul(scaled, inv), pose_identity(), 1e-12));
+        PoseMat mirror = a; for (double& x : mirror.c[0]) x = -x;
+        PoseMat flat{};   // all zero: singular
+        CHECK(pose_rigid(a) && !pose_rigid(scaled) && !pose_rigid(mirror) && !pose_inverse(flat, inv));
+        PoseMat junk = a; junk.t[1] = std::nan("");
+        CHECK(!pose_finite(junk) && !pose_rigid(junk) && !pose_inverse(junk, inv));
+
+        // the table: every tool and weapon its own swing, keys inside the clamps, two hands where wanted
+        CHECK(kSwingCount == kMeleeCount);
+        std::set<int> kinds;
+        for (const auto& t : kTools) {
+            const SwingDef* s = swing_def(t.id);
+            CHECK(s && swing_index(t.id) >= 0 && &kSwings[swing_index(t.id)] == s);
+            if (!s) continue;
+            CHECK(kinds.insert(int(s->swing)).second);
+            for (const SwingKey* k : {&s->rest, &s->windup, &s->impact}) {
+                SwingKey c = clamp_key(*k);
+                CHECK(std::memcmp(&c, k, sizeof c) == 0);   // authored inside the limits, so nothing is cut
+            }
+            CHECK(s->recoil >= 0 && s->recoil <= 1 && s->shake_idle >= 0 && s->shake_swing <= kPoseMaxShake && s->left_hand >= 0 && s->left_hand <= 0.6);
+            CHECK(s->impact.off[2] > s->windup.off[2]);                         // every strike goes forward
+            bool axe = std::string(t.template_class) == "melee_axe";
+            CHECK(!(axe && s->left_hand > 0));                                   // the axe has its own left hand
+        }
+        for (const char* two : {"apoc_spear", "apoc_chainsaw", "apoc_angle_grinder", "apoc_cutting_torch"}) CHECK(swing_def(two) && swing_def(two)->left_hand > 0);
+        for (const char* one : {"apoc_wrench_set", "apoc_pry_bar", "apoc_pipe_club", "apoc_cleaver"}) CHECK(swing_def(one) && swing_def(one)->left_hand == 0);
+        const SwingDef& spear = *swing_def("apoc_spear");
+        const SwingDef& sledge = *swing_def("apoc_sledgehammer");
+        const SwingDef& saw = *swing_def("apoc_chainsaw");
+        CHECK(std::fabs(spear.impact.elev) < 0.2 && std::fabs(spear.rest.elev) < 0.2 && spear.impact.off[2] - spear.windup.off[2] >= 0.4);   // level thrust
+        CHECK(sledge.windup.elev > 1.6 && sledge.impact.elev < -0.3 && sledge.windup.off[1] > 0.25);   // over the head, then down
+        CHECK(std::fabs(saw.rest.elev) < 0.1 && saw.shake_idle > 0 && saw.shake_swing > saw.shake_idle && !swing_def("apoc_steel"));
+
+        // the phase: idle 0, each state a quarter, junk -1
+        CHECK(swing_phase(0, 0.7) == 0 && swing_phase(1, 0.5) == 0.5 && swing_phase(2, 0.25) == 1.25 && swing_phase(4, 1) == 4);
+        CHECK(swing_phase(3, 7) == 3 && swing_phase(1, -2) == 0 && swing_phase(5, 0) == -1 && swing_phase(-1, 0) == -1 && swing_phase(2, std::nan("")) == -1);
+        // the keys: the authored poses at the ends of each part, no jumps between parts
+        auto key_eq = [&](const SwingKey& x, const SwingKey& y, double eps) {
+            return near(x.off[0], y.off[0], eps) && near(x.off[1], y.off[1], eps) && near(x.off[2], y.off[2], eps) && near(x.elev, y.elev, eps) && near(x.azim, y.azim, eps) && near(x.roll, y.roll, eps);
+        };
+        for (const auto& s : kSwings) {
+            SwingDef still = s; still.shake_idle = still.shake_swing = 0;
+            CHECK(key_eq(swing_key(still, 0), s.rest, 1e-12) && key_eq(swing_key(still, 1), s.windup, 1e-12) && key_eq(swing_key(still, 2), s.impact, 1e-12));
+            CHECK(key_eq(swing_key(still, 3), s.impact, 1e-9) && key_eq(swing_key(still, 4), s.rest, 1e-12));
+            for (double edge : {1.0, 2.0, 3.0}) CHECK(key_eq(swing_key(still, edge - 1e-7), swing_key(still, edge + 1e-7), 1e-4));
+            CHECK(key_eq(swing_key(still, 1e-7), s.rest, 1e-4) && key_eq(swing_key(still, 4 - 1e-7), s.rest, 1e-4));
+        }
+        // the buzz: only where asked, small, and it moves
+        double lo = 1, hi = -1;
+        for (int i = 0; i < 200; ++i) { double x = swing_key(saw, 0, i * 0.0013).off[0] - saw.rest.off[0]; lo = std::min(lo, x); hi = std::max(hi, x); }
+        CHECK(hi - lo > saw.shake_idle && hi <= saw.shake_idle + 1e-12 && lo >= -saw.shake_idle - 1e-12);
+        CHECK(key_eq(swing_key(spear, 0, 12.345), spear.rest, 1e-12));
+        // clamps: nothing flies off
+        SwingKey wild{{9, -9, 9}, 9, -9, 99};
+        SwingKey c = clamp_key(wild);
+        CHECK(std::sqrt(c.off[0] * c.off[0] + c.off[1] * c.off[1] + c.off[2] * c.off[2]) <= kPoseMaxReach + 1e-12 && c.elev == kPoseMaxElev && c.azim == -kPoseMaxAzim && c.roll <= 3.2);
+        SwingKey nan_key{{std::nan(""), 0, 0}, std::nan(""), 0, 0};
+        c = clamp_key(nan_key);
+        CHECK(c.off[0] == 0 && c.elev == 0);
+
+        // the pose: a stock-like rest (shoulder twisted 0.3, tilted 0.4, a mesh_transform turned about y)
+        const double sh[3] = {0.18, 1.24, 0.37}, zero[3] = {0, 0, 0};
+        PoseMat mesh = rot_y(3.14159265358979, zero); mesh.t[2] = 0.02;
+        PoseMat grip_frame = pose_mul(rot_y(0.3, sh), rot_x(0.4));
+        PoseMat rest = pose_mul(grip_frame, mesh);
+        PoseFrame f = body_frame(grip_frame);
+        CHECK(near(f.fwd[0], std::sin(0.3), 1e-12) && near(f.fwd[2], std::cos(0.3), 1e-12) && f.fwd[1] == 0 && near(f.right[0], std::cos(0.3), 1e-12) && near(f.right[2], -std::sin(0.3), 1e-12));
+        PoseMat up_frame = rot_x(-1.5707963267949);   // z straight up: the model's own axes
+        PoseFrame f0 = body_frame(up_frame);
+        CHECK(f0.fwd[2] == 1 && f0.right[0] == 1);
+        const double grip[3] = {0.01, 0.0, 0.06};
+        auto check_pose = [&](const SwingKey& k) {
+            PoseMat out;
+            if (!held_pose(rest, &mesh, grip, k, out)) return false;
+            SwingKey kk = clamp_key(k);
+            bool ok = pose_rigid(out, 1e-9);
+            double q0[3], q1[3];
+            pose_apply(rest, grip, q0); pose_apply(out, grip, q1);
+            double want[3];
+            for (int i = 0; i < 3; ++i) want[i] = q0[i] + f.right[i] * kk.off[0] + f.up[i] * kk.off[1] + f.fwd[i] * kk.off[2];
+            for (int i = 0; i < 3; ++i) ok = ok && near(q1[i], want[i], 1e-9);   // the grip lands where the key says
+            double d[3] = {std::cos(kk.elev) * std::sin(kk.azim), std::sin(kk.elev), std::cos(kk.elev) * std::cos(kk.azim)};
+            for (int i = 0; i < 3; ++i) ok = ok && near(-out.c[2][i], f.right[i] * d[0] + f.up[i] * d[1] + f.fwd[i] * d[2], 1e-9);   // head
+            return ok;
+        };
+        for (const auto& s : kSwings) for (double ph : {0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5}) CHECK(check_pose(swing_key(s, ph, 1.0)));
+        CHECK(check_pose(wild));
+        PoseMat level;
+        CHECK(held_pose(rest, &mesh, grip, SwingKey{{0, 0, 0}, 0, 0, 0}, level));
+        CHECK(near(level.c[0][1], -1, 1e-9));   // no roll: the profile's top (mesh -x) points up
+        PoseMat rolled;
+        CHECK(held_pose(rest, &mesh, grip, SwingKey{{0, 0, 0}, 0, 0, 1.5707963267949}, rolled));
+        CHECK(near(-rolled.c[0][0], f.right[0], 1e-9) && near(-rolled.c[0][2], f.right[2], 1e-9));   // rolled right
+        PoseMat back;   // past straight up, the head tips back over the shoulder
+        CHECK(held_pose(rest, &mesh, grip, SwingKey{{0, 0, 0}, 2.1, 0, 0}, back));
+        CHECK(-back.c[2][1] > 0.8 && (-back.c[2][0] * f.fwd[0] - back.c[2][2] * f.fwd[2]) < -0.4);
+        // a scaled mesh keeps its scale; bad inputs leave the stock pose
+        PoseMat big_mesh = mesh; for (auto& col : big_mesh.c) for (double& x : col) x *= 1.5;
+        PoseMat big_rest = pose_mul(grip_frame, big_mesh), big_out;
+        CHECK(held_pose(big_rest, &big_mesh, grip, spear.impact, big_out));
+        for (int j = 0; j < 3; ++j) CHECK(near(std::sqrt(big_out.c[j][0] * big_out.c[j][0] + big_out.c[j][1] * big_out.c[j][1] + big_out.c[j][2] * big_out.c[j][2]), 1.5, 1e-9));
+        PoseMat out;
+        CHECK(held_pose(rest, nullptr, grip, spear.rest, out) && held_pose(rest, &mesh, nullptr, spear.rest, out));
+        CHECK(!held_pose(junk, &mesh, grip, spear.rest, out) && !held_pose(mirror, &mesh, grip, spear.rest, out) && !held_pose(flat, &mesh, grip, spear.rest, out));
+        PoseMat sheared = rest; sheared.c[0][1] += 0.3;
+        CHECK(!held_pose(sheared, &mesh, grip, spear.rest, out));
+        const double far_grip[3] = {5, 0, 0};   // a nonsense hand place: the mesh origin instead
+        CHECK(held_pose(rest, &mesh, far_grip, spear.rest, out) && held_pose(rest, &flat, far_grip, spear.rest, out));
+
+        // what held_pose leans on: fit_to_stock turns a tool's head (+x drawn) to mesh -z and its profile top (+y
+        // drawn) to mesh -x, without a mirror
+        {
+            anylaser::MeshBuilder mb;
+            const uint8_t col[3] = {0, 0, 0};
+            mb.vertex(1, 0, 0, 0, 0, 0, col); mb.vertex(0, 1, 0, 0, 0, 0, col); mb.vertex(0, 0, 1, 0, 0, 0, col); mb.vertex(0, 0, 0, 0, 0, 0, col);
+            const double slo[3] = {-1, -1, -1}, shi[3] = {1, 1, 1};
+            anyapocalypse::looks::fit_to_stock(mb, anyapocalypse::looks::Fit::HandleFirst, slo, shi);
+            double dz = mb.verts[3].pos[2];   // the fit's shift along z
+            auto at = [&](int v, double x, double y, double z) { return near(mb.verts[v].pos[0], x, 1e-6) && near(mb.verts[v].pos[1], y, 1e-6) && near(mb.verts[v].pos[2] - dz, z, 1e-6); };
+            CHECK(at(0, 0, 0, -1) && at(1, -1, 0, 0) && at(2, 0, 1, 0));   // head -z, top -x, thin side +y = (-z) x (-x)
+        }
+        // the left hand: the donor's left pose onto our handle, toward the head
+        std::string ours = R"({"id": "apoc_spear", "class": "melee_machete", "handheld": {"mesh_transform": {"t": [0, 0, 0]}, "poses_primary": [{"transform": {"t": [0.01, 0.02, 0.10]}, "pose": "knife"}], "poses_secondary": []}})";
+        std::string donor = R"({"id": "axe", "class": "melee_axe", "handheld": {"is_two_handed": true, "poses_primary": [{"transform": {"t": [0, 0, 0.2]}}], "poses_secondary": [{"id": "l", "transform": {"m": [1, 0, 0, 0, 0, 1, 0, -1, 0], "t": [0.03, -0.01, 0.5]}, "pose": "large_cylinder"}]}})";
+        std::string two = with_second_hand(ours, donor, 0.4);
+        CHECK(!two.empty() && two.find("\"is_two_handed\": true") != std::string::npos && two.find("[1, 0, 0, 0, 0, 1, 0, -1, 0]") != std::string::npos);
+        CHECK(two.find("[0.0400, 0.0100, -0.3000]") != std::string::npos && two.find("\"large_cylinder\"") != std::string::npos && two.find("\"knife\"") != std::string::npos);
+        {
+            assetjson::Value v = assetjson::Parser(two).parse();
+            CHECK(v.get("handheld").get("poses_secondary").array.size() == 1 && v.get("handheld").get("is_two_handed").kind == 'b' && v.get("id").text == "apoc_spear");
+        }
+        CHECK(with_second_hand(two, donor, 0.4) == two);   // already two hands: unchanged
+        std::string no_key = R"({"id": "x", "handheld": {"poses_primary": [{"transform": {"t": [0, 0, 0]}}]}})";
+        std::string added = with_second_hand(no_key, donor, 0.3);
+        CHECK(!added.empty() && added.find("poses_secondary") != std::string::npos && added.find("is_two_handed") != std::string::npos);
+        CHECK(with_second_hand(ours, R"({"handheld": {"poses_primary": [], "poses_secondary": []}})", 0.4).empty());
+        CHECK(with_second_hand("nope", donor, 0.4).empty() && with_second_hand(R"({"id": "x", "handheld": {}})", donor, 0.4).empty());
+    }
     {   // APOC_POWER: which parts take a stock electric port, the network sums, the menu row
         const PartDef& shop = *part_def("apoc_bench_machine_shop");
         const PartDef& wb = *part_def("apoc_bench_workbench");
