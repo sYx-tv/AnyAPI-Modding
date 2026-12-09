@@ -4,10 +4,80 @@
 // the item modelling kit. Each model fills its part's cell box: x along the width, y up, z the depth, in metres from
 // the box's corner (0, 0, 0); the caller shifts it onto the part's grid.
 #include "anyapocalypse_item_mesh.h"
+#include "anyapocalypse_logic.h"
 
 namespace anyapocalypse::looks {
 
 struct Box3 { double w, h, d; };
+
+// ------------------------------------------------------------------ APOC_PORTS fittings
+// Where a face (logic.h Face) lies in a look's metres (the box corner at 0): the face's rectangle on its plane,
+// `n` its outward normal, `u` and `v` its in-plane axes, `half` the half sizes along them.
+struct FaceRect { V3 centre, n, u, v; double hu, hv; };
+inline FaceRect face_rect(const logic::Face& f, double c) {
+    int lo[3], hi[3];
+    logic::face_cells(f, lo, hi);
+    V3 mn{lo[0] * c, lo[1] * c, lo[2] * c}, mx{(hi[0] + 1) * c, (hi[1] + 1) * c, (hi[2] + 1) * c};
+    V3 ctr = (mn + mx) * 0.5;
+    const V3 n6[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+    FaceRect r{ctr, n6[f.dir], {}, {}, 0, 0};
+    int axis = f.dir / 2;
+    double plane = f.dir % 2 ? (axis == 0 ? mx.x : axis == 1 ? mx.y : mx.z) : (axis == 0 ? mn.x : axis == 1 ? mn.y : mn.z);
+    if (axis == 0) { r.centre.x = plane; r.u = {0, 0, 1}; r.v = {0, 1, 0}; r.hu = (mx.z - mn.z) / 2; r.hv = (mx.y - mn.y) / 2; }
+    else if (axis == 1) { r.centre.y = plane; r.u = {1, 0, 0}; r.v = {0, 0, 1}; r.hu = (mx.x - mn.x) / 2; r.hv = (mx.z - mn.z) / 2; }
+    else { r.centre.z = plane; r.u = {1, 0, 0}; r.v = {0, 1, 0}; r.hu = (mx.x - mn.x) / 2; r.hv = (mx.y - mn.y) / 2; }
+    return r;
+}
+// A port fitting flush with the face (a stock port's own pipe starts at the face plane): a bolted plate on a
+// stand-off back into the body, and the joint's socket in the middle: an electric supply box with its socket, a data
+// plate, a blue liquid flange, a bare steel gas flange, a shaft boss.
+inline void port_fitting(Kit& k, const logic::Face& f, double c) {
+    using namespace col;
+    FaceRect r = face_rect(f, c);
+    const V3 n = r.n;
+    const double pu = std::max(0.02, r.hu - 0.012), pv = std::max(0.02, r.hv - 0.012), t = 0.012;
+    const V3 face_in = r.centre - n * 0.001;   // a hair inside the plane
+    C plate = rgb(80, 84, 90), mark = dark;
+    switch (f.port) {
+        case logic::Port::Electric: plate = rgb(70, 72, 76); mark = rgb(196, 40, 32); break;
+        case logic::Port::Data: plate = rgb(40, 42, 46); mark = rgb(60, 190, 90); break;
+        case logic::Port::Liquid: plate = rgb(52, 92, 168); mark = rgb(30, 50, 90); break;
+        case logic::Port::Gas: plate = rgb(176, 180, 184); mark = rgb(110, 114, 118); break;
+        case logic::Port::Torque: plate = rgb(96, 100, 106); mark = rgb(220, 112, 36); break;
+    }
+    // Axis-aligned (every face is): a box round `ctr` with half sizes along u, v and the normal.
+    auto abox = [&](V3 ctr, double hu, double hv, double hn, C col) {
+        V3 e{std::fabs(r.u.x) * hu + std::fabs(r.v.x) * hv + std::fabs(n.x) * hn, std::fabs(r.u.y) * hu + std::fabs(r.v.y) * hv + std::fabs(n.y) * hn,
+             std::fabs(r.u.z) * hu + std::fabs(r.v.z) * hv + std::fabs(n.z) * hn};
+        k.box(ctr - e, ctr + e, col);
+    };
+    abox(face_in - n * (t + 0.05), pu * 0.7, pv * 0.7, 0.05, shade(plate, 0.8));   // stand-off back into the body
+    abox(face_in - n * (t * 0.5), pu, pv, t * 0.5, plate);                          // the plate
+    for (int i = 0; i < 4; ++i) {   // bolt heads at the corners
+        V3 at = face_in + r.u * ((i % 2 ? 1 : -1) * pu * 0.78) + r.v * ((i / 2 ? 1 : -1) * pv * 0.78);
+        k.tube(at - n * 0.004, at, 0.007, 0.007, steel, 6);
+    }
+    double rad = std::min(pu, pv) * 0.55;
+    k.tube(face_in - n * 0.006, face_in, rad, rad, mark, 16);                    // the socket / flange face
+    k.tube(face_in - n * 0.007, face_in + n * 0.0002, rad * 0.45, rad * 0.45, black, 12);   // its bore
+}
+// Whether a look (shifted by `shift` metres on every axis, -cell/2 for the shipped ones) has geometry on the face:
+// a vertex within `tol` of its plane and inside its rectangle (grown by tol). For the tests: every face sits on a
+// fitting, a flange, a tap or a shaft of the model.
+inline bool look_touches_face(const MeshBuilder& mb, const logic::Face& f, double c, double shift, double tol) {
+    FaceRect r = face_rect(f, c);
+    for (const auto& q : mb.verts) {
+        V3 p{q.pos[0] - shift, q.pos[1] - shift, q.pos[2] - shift};
+        V3 d = p - r.centre;
+        double dn = d.x * r.n.x + d.y * r.n.y + d.z * r.n.z, du = d.x * r.u.x + d.y * r.u.y + d.z * r.u.z, dv = d.x * r.v.x + d.y * r.v.y + d.z * r.v.z;
+        if (std::fabs(dn) <= tol && std::fabs(du) <= r.hu + tol && std::fabs(dv) <= r.hv + tol) return true;
+    }
+    return false;
+}
+inline void add_port_fittings(MeshBuilder& mb, const std::vector<logic::Face>& faces, double c) {
+    Kit k{mb};
+    for (const auto& f : faces) if (!f.node && !f.fitted) port_fitting(k, f, c);
+}
 
 inline bool build_bench(MeshBuilder& mb, const std::string& id, int v, Box3 s) {
     Kit k{mb};
@@ -444,6 +514,7 @@ inline int picked_bench(const std::string& id) {   // Nate's picks 2026-12-09
 // The shipped bench look on the part grid: the box corner at (-cell/2, -cell/2, -cell/2), as the parts' meshes are.
 inline bool build_bench_picked(MeshBuilder& mb, const std::string& id, const int cells[3], double cell) {
     if (!build_bench(mb, id, picked_bench(id), {cells[0] * cell, cells[1] * cell, cells[2] * cell})) return false;
+    if (const logic::PartDef* p = logic::part_def(id)) add_port_fittings(mb, logic::compass_faces(*p), cell);
     for (auto& q : mb.verts) for (int j = 0; j < 3; ++j) q.pos[j] = float(q.pos[j] - cell / 2);
     return true;
 }

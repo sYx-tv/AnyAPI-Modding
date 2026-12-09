@@ -150,34 +150,42 @@ inline std::vector<std::string> bottom(const int c[3]) {
     for (int x = 0; x < c[0]; ++x) for (int z = 0; z < c[2]; ++z) v.push_back(face(x, 0, z, 2, false));
     return v;
 }
-// Port faces on the four sides from row y0 to y1 (liquid or data ports bolt on; a liquid one joins the water).
-inline void side_ports(std::vector<std::string>& v, const int c[3], int y0, int y1) {
-    for (int y = y0; y <= y1; ++y) {
-        for (int x = 1; x < c[0] - 1; ++x) { v.push_back(face(x, y, 0, 4, true)); v.push_back(face(x, y, c[2] - 1, 5, true)); }
-        for (int z = 1; z < c[2] - 1; ++z) { v.push_back(face(0, y, z, 0, true)); v.push_back(face(c[0] - 1, y, z, 1, true)); }
-    }
+// Every input and output of a water part (logic.h APOC_PORTS). Rain Catcher: water out at the brass tap low on the
+// front (one Liquid Port, exactly on the tap), a level sender on the right of the tank (data). Well: water out at
+// the spout (the first Liquid Port: the pump's content), the delivery branch low on the back (a second Liquid
+// Port makes it a stock pump stage), the drive shaft on the gear case (torque in) and its data plate above it.
+inline std::vector<L::Face> water_faces(const L::PartDef& p) {
+    using L::Port;
+    if (p.kind == L::PartKind::RainCatcher)
+        return {{Port::Liquid, "water out: the brass tap low on the front", kCatcherTap.x, kCatcherTap.y, kCatcherTap.z, kCatcherTap.dir, 1, 1, false, true},
+                {Port::Data, "the level sender on the right of the tank (volumes, temperatures)", p.cells[0] - 1, 3, 4, 1, 1, 1}};
+    if (p.kind == L::PartKind::Well)
+        return {{Port::Liquid, "water out: the pump spout", kWellSpout.x, kWellSpout.y, kWellSpout.z, kWellSpout.dir, 1, 1, false, true},
+                {Port::Liquid, "the delivery branch low on the back (a second pipe: the stock pump stage)", 5, 1, p.cells[2] - 1, 5, 2, 2},
+                {Port::Torque, "the drive shaft on the gear case (torque in)", kWellTorque.x, kWellTorque.y, kWellTorque.z, kWellTorque.dir, 1, 1, false, true},
+                {Port::Data, "the data plate on the gear case (pressure, power, rps)", p.cells[0] - 1, 4, 7, 1, 1, 1}};
+    return {};
 }
+inline void add_faces(std::vector<std::string>& v, const std::vector<L::Face>& faces) { for (const auto& f : faces) if (!f.node) v.push_back(L::face_json(f)); }
 inline std::string catcher_entry(const L::PartDef& p, const std::string& mesh) {
+    auto faces = water_faces(p);
     std::vector<std::string> s;
-    side_ports(s, p.cells, 1, 3);
+    add_faces(s, faces);
     for (const auto& b : bottom(p.cells)) s.push_back(b);
     // Layer 0: the air under the lid; layer 1: the water (about 200 L of cells, the host caps it at kCatcherCapL).
     return head(p, "heat_exchanger_gas_liquid") +
         "      \"surfaces\": [\n        " + join(s) + "\n      ],\n" +
         "      \"logic_nodes\": [],\n      \"tags_generated\": \"port,\",\n" +
         "      \"inspection_geometry\": [{\"p0\": [3.0, 10.0, 3.0], \"p1\": [5.0, 11.0, 5.0]}, {\"layer\": 1, \"p0\": [1.0, 1.0, 1.0], \"p1\": [6.0, 9.0, 6.0]}]" +
-        tail(p, mesh, 300, 6,
+        tail(p, mesh, 300, L::mate_bits(faces),
              "{\"type\": \"type_f64_output\", \"name\": \"gas_capacity\"}, {\"type\": \"type_f64_output\", \"name\": \"liquid_capacity\"}, "
              "{\"type\": \"type_f64_output\", \"name\": \"total_gas_volume\"}, {\"type\": \"type_f64_output\", \"name\": \"total_liquid_volume\"}, "
              "{\"type\": \"type_f64_output\", \"name\": \"gas_temperature\"}, {\"type\": \"type_f64_output\", \"name\": \"liquid_temperature\"}");
 }
 inline std::string well_entry(const L::PartDef& p, const std::string& mesh) {
+    auto faces = water_faces(p);
     std::vector<std::string> s;
-    s.push_back("{\"id\": \"torque\", \"pos\": " + cell3(kWellTorque.x, kWellTorque.y, kWellTorque.z) + ", \"dir\": " + std::to_string(kWellTorque.dir) + ", \"type\": \"torque\"}");
-    s.push_back(face(kWellSpout.x, kWellSpout.y, kWellSpout.z, kWellSpout.dir, true));   // the spout: bolt the Liquid Port here
-    for (int y = 1; y <= 3; ++y)
-        for (int x = 2; x < p.cells[0] - 2; ++x) { s.push_back(face(x, y, 0, 4, true)); s.push_back(face(x, y, p.cells[2] - 1, 5, true)); }
-    for (int y = 1; y <= 3; ++y) for (int z = 2; z < p.cells[2] - 2; ++z) s.push_back(face(0, y, z, 0, true));
+    add_faces(s, faces);
     for (const auto& b : bottom(p.cells)) s.push_back(b);
     // Content 0 (layer 0) is the pump head and riser the hand and the shaft fill; content 1 (layer 1) the second
     // stage the stock pump tick fills from it when two ports are fitted.
@@ -185,7 +193,7 @@ inline std::string well_entry(const L::PartDef& p, const std::string& mesh) {
         "      \"surfaces\": [\n        " + join(s) + "\n      ],\n" +
         "      \"logic_nodes\": [],\n      \"tags\": \"torque,port\",\n      \"tags_generated\": \"torque,port,\",\n" +
         "      \"inspection_geometry\": [{\"p0\": [4.0, 2.0, 4.0], \"p1\": [7.0, 6.0, 7.0]}, {\"layer\": 1, \"p0\": [5.0, 8.0, 1.0], \"p1\": [6.0, 10.0, 2.0]}]" +
-        tail(p, mesh, 900, 6,
+        tail(p, mesh, 900, L::mate_bits(faces),
              "{\"type\": \"type_bool_output\", \"name\": \"is_reverse\"}, {\"type\": \"type_f64_output\", \"name\": \"pressure\"}, "
              "{\"type\": \"type_f64_output\", \"name\": \"power\"}, {\"type\": \"type_f64_output\", \"name\": \"rps\"}");
 }

@@ -246,46 +246,69 @@ inline const char* kImpellerData = "{\"type\": \"type_f64_output\", \"name\": \"
 struct Node { int x, y, z, dir; };
 inline constexpr Node kFireboxAir{4, 1, 0, 4}, kFireboxFlue{4, 9, 4, 3}, kFireboxTorque{4, 1, 8, 5};
 inline constexpr Node kEngineSteam{5, 11, 6, 3}, kEngineExhaust{5, 5, 0, 4}, kEngineShaft{19, 6, 11, 5};
-inline std::string gas_node(Node n) { return "{\"pos\": " + cell3(n.x, n.y, n.z) + ", \"direction\": " + std::to_string(n.dir) + ", \"type\": \"gas\"}"; }
 
+// Every input and output of a steam part (logic.h APOC_PORTS): the gas nodes the pipes join, the port faces, the
+// shaft. Firebox: air in low on the front (the ash-door damper), flue out of the collar on top, a data plate on the
+// back (fire %, heat), and the class's shaft boss on the back (gas_pump_centrifugal needs its "torque" face; the
+// impeller tick is skipped, so nothing drives it). Boiler: steam out of the dome flange on top, feed water in at
+// the check valve low on the far end or the blow-down end, the gauge plate high on the far end (data). Engine:
+// steam in on top of the steam chest, exhaust out of the near side, the crankshaft coupling on the back, a data
+// plate on the cylinder's back cover.
+inline std::vector<L::Face> steam_faces(const L::PartDef& p) {
+    using L::Port;
+    auto node = [](Node n, const char* what) { return L::Face{Port::Gas, what, n.x, n.y, n.z, n.dir, 1, 1, true, true}; };
+    if (p.kind == L::PartKind::Firebox)
+        return {node(kFireboxAir, "air in: the intake under the ash-door damper"), node(kFireboxFlue, "flue gas out: the collar on top"),
+                {Port::Torque, "the class's shaft boss on the back (not driven)", kFireboxTorque.x, kFireboxTorque.y, kFireboxTorque.z, kFireboxTorque.dir, 1, 1, false, true},
+                {Port::Data, "the data plate on the back (pressure = fire %, power = heat)", 3, 4, p.cells[2] - 1, 5, 2, 2}};
+    if (p.kind == L::PartKind::Boiler)
+        return {{Port::Gas, "steam out: the outlet flange on the dome", 11, p.cells[1] - 1, 5, 3, 2, 2, false, true},
+                {Port::Liquid, "feed water in: the check valve low on the far end", p.cells[0] - 1, 4, 5, 1, 2, 2, false, true},
+                {Port::Liquid, "feed water in: the blow-down branch low on the gauge end", 0, 4, 5, 0, 2, 2, false, true},
+                {Port::Data, "the gauge branch high on the far end (capacities, volumes, temperatures)", p.cells[0] - 1, 8, 5, 1, 2, 2, false, true}};
+    if (p.kind == L::PartKind::SteamEngine)
+        return {node(kEngineSteam, "steam in: the flange on top of the steam chest"), node(kEngineExhaust, "exhaust out: the flange on the near side"),
+                {Port::Torque, "the crankshaft coupling on the back (power out)", kEngineShaft.x, kEngineShaft.y, kEngineShaft.z, kEngineShaft.dir, 1, 1, false, true},
+                {Port::Data, "the data plate on the cylinder's back cover (pressure, power, rps)", 0, 6, 5, 0, 2, 2}};
+    return {};
+}
+inline std::string faces_json(const std::vector<L::Face>& faces, bool nodes) {
+    std::string s;
+    for (const auto& f : faces) if (f.node == nodes) s += (s.empty() ? "" : ",\n        ") + L::face_json(f);
+    return s;
+}
 inline std::string firebox_entry(const L::PartDef& p, const std::string& mesh) {
-    std::string s = "{\"id\": \"torque\", \"pos\": " + cell3(kFireboxTorque.x, kFireboxTorque.y, kFireboxTorque.z) + ", \"dir\": 5, \"type\": \"torque\"}";
-    for (int x = 2; x <= 6; ++x) for (int y = 3; y <= 6; ++y) s += face(x, y, p.cells[2] - 1, 5, true);   // data ports on the back
-    s += bottom_mounts(p.cells);
+    auto faces = steam_faces(p);
+    std::string s = faces_json(faces, false) + bottom_mounts(p.cells);
     return head(p, "gas_pump_centrifugal") +
         "      \"surfaces\": [\n        " + s + "\n      ],\n" +
-        "      \"logic_nodes\": [\n        " + gas_node(kFireboxAir) + ",\n        " + gas_node(kFireboxFlue) + "\n      ],\n" +
+        "      \"logic_nodes\": [\n        " + faces_json(faces, true) + "\n      ],\n" +
         "      \"tags\": \"torque\",\n      \"tags_generated\": \"torque,port,\",\n" +
         "      \"inspection_geometry\": [{\"p0\": [2.0, 2.0, 2.0], \"p1\": [6.0, 7.0, 6.0]}]" +
-        common_tail(p, mesh, "engine", 600, 2, kImpellerData);
+        common_tail(p, mesh, "engine", 600, L::mate_bits(faces), kImpellerData);
 }
 inline std::string boiler_entry(const L::PartDef& p, const std::string& mesh) {
-    std::string s;
-    bool first = true;
-    auto add = [&](int x, int y, int z, int dir) { std::string f = face(x, y, z, dir, true); s += first ? f.substr(10) : f; first = false; };
-    for (int x = 8; x <= 15; ++x) for (int z = 5; z <= 6; ++z) add(x, p.cells[1] - 1, z, 3);         // steam off the top
-    for (int y = 2; y <= 9; ++y) for (int z = 3; z <= 8; ++z) { add(0, y, z, 0); add(p.cells[0] - 1, y, z, 1); }   // both ends
-    s += bottom_mounts(p.cells);
+    auto faces = steam_faces(p);
+    std::string s = faces_json(faces, false) + bottom_mounts(p.cells);
     // Layer 0: the steam space under the top of the drum; layer 1: the water.
     return head(p, "heat_exchanger_gas_liquid") +
         "      \"surfaces\": [\n        " + s + "\n      ],\n" +
         "      \"logic_nodes\": [],\n      \"tags_generated\": \"port,\",\n" +
         "      \"inspection_geometry\": [{\"p0\": [4.0, 10.0, 4.0], \"p1\": [19.0, 11.0, 7.0]}, {\"layer\": 1, \"p0\": [5.0, 4.0, 4.0], \"p1\": [18.0, 7.0, 7.0]}]" +
-        common_tail(p, mesh, "engine", 350, 14,
+        common_tail(p, mesh, "engine", 350, L::mate_bits(faces),
                     "{\"type\": \"type_f64_output\", \"name\": \"gas_capacity\"}, {\"type\": \"type_f64_output\", \"name\": \"liquid_capacity\"}, "
                     "{\"type\": \"type_f64_output\", \"name\": \"total_gas_volume\"}, {\"type\": \"type_f64_output\", \"name\": \"total_liquid_volume\"}, "
                     "{\"type\": \"type_f64_output\", \"name\": \"gas_temperature\"}, {\"type\": \"type_f64_output\", \"name\": \"liquid_temperature\"}");
 }
 inline std::string engine_entry(const L::PartDef& p, const std::string& mesh) {
-    std::string s = "{\"id\": \"torque\", \"pos\": " + cell3(kEngineShaft.x, kEngineShaft.y, kEngineShaft.z) + ", \"dir\": 5, \"type\": \"torque\"}";
-    for (int y = 2; y <= 5; ++y) for (int z = 3; z <= 8; ++z) s += face(0, y, z, 0, true);   // data ports on the cylinder end
-    s += bottom_mounts(p.cells);
+    auto faces = steam_faces(p);
+    std::string s = faces_json(faces, false) + bottom_mounts(p.cells);
     return head(p, "gas_pump_centrifugal") +
         "      \"surfaces\": [\n        " + s + "\n      ],\n" +
-        "      \"logic_nodes\": [\n        " + gas_node(kEngineSteam) + ",\n        " + gas_node(kEngineExhaust) + "\n      ],\n" +
+        "      \"logic_nodes\": [\n        " + faces_json(faces, true) + "\n      ],\n" +
         "      \"tags\": \"torque\",\n      \"tags_generated\": \"torque,port,\",\n" +
         "      \"inspection_geometry\": [{\"p0\": [2.0, 6.0, 4.0], \"p1\": [8.0, 9.0, 7.0]}]" +
-        common_tail(p, mesh, "engine", 400, 2, kImpellerData);
+        common_tail(p, mesh, "engine", 400, L::mate_bits(faces), kImpellerData);
 }
 inline std::string steam_entry(const L::PartDef& p, const std::string& mesh) {
     if (p.kind == L::PartKind::Firebox) return firebox_entry(p, mesh);

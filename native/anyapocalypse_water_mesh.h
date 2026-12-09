@@ -229,6 +229,7 @@ inline int picked_water(const std::string& id) { return id == "apoc_rain_catcher
 // The shipped look on the part grid (box corner at -cell/2, as the other parts' meshes).
 inline bool build_water_picked(MeshBuilder& mb, const std::string& id, const int cells[3], double cell) {
     if (!build_water(mb, id, picked_water(id), {cells[0] * cell, cells[1] * cell, cells[2] * cell})) return false;
+    if (const logic::PartDef* p = logic::part_def(id)) add_port_fittings(mb, anyapocalypse::water::water_faces(*p), cell);   // APOC_PORTS
     for (auto& q : mb.verts) for (int j = 0; j < 3; ++j) q.pos[j] = float(q.pos[j] - cell / 2);
     return true;
 }

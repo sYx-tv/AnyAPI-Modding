@@ -2,6 +2,7 @@
 // processing chains close (every material has a way in), and the models behave (wear, quality, gathering, save).
 #include "../anyapocalypse_logic.h"
 #include "../anyapocalypse_item_mesh.h"
+#include "../anyapocalypse_bench_mesh.h"
 #include <cassert>
 #include <cstdio>
 #include <set>
@@ -521,12 +522,12 @@ int main() {
     {   // APOC_POWER: which parts take a stock electric port, the network sums, the menu row
         const PartDef& shop = *part_def("apoc_bench_machine_shop");
         const PartDef& wb = *part_def("apoc_bench_workbench");
-        CHECK(port_types(shop) == 3 && port_types(wb) == 2 && port_types(*part_def("apoc_gen_wood")) == 3 && port_types(*part_def("apoc_fridge")) == 3);
-        CHECK(port_types(*part_def("apoc_wall_wood")) == 2 && port_types(*part_def("apoc_bench_forge")) == 2);
+        CHECK(port_types(shop) == 1 && port_types(wb) == 0 && port_types(*part_def("apoc_gen_wood")) == 1 && port_types(*part_def("apoc_fridge")) == 1);
+        CHECK(port_types(*part_def("apoc_wall_wood")) == 0 && port_types(*part_def("apoc_bench_forge")) == 0);
         for (const auto& p : kParts) if (p.kind == PartKind::Generator) CHECK(takes_power_cable(p));
         for (const auto& p : kParts) if (power_need(p, nullptr) == Power::Electric) { CHECK(takes_power_cable(p)); CHECK(part_watts(p) > 0); }
-        CHECK(part_entry(shop, "m").find("\"mateable_port_types\": 3,") != std::string::npos);
-        CHECK(part_entry(wb, "m").find("\"mateable_port_types\": 2,") != std::string::npos);
+        CHECK(part_entry(shop, "m").find("\"mateable_port_types\": 1,") != std::string::npos);
+        CHECK(part_entry(wb, "m").find("\"mateable_port_types\": 0,") != std::string::npos);
         CHECK(generator_watts(Fuel::Wood) > 0 && generator_watts(Fuel::Coal) > generator_watts(Fuel::Wood) && generator_watts(Fuel::Diesel) > generator_watts(Fuel::Coal));
         CHECK(generator_watts(Fuel::None) == 0);
         Network n; n.supply = 2500; n.demand = 2000; n.stored = 0; n.capacity = 1000; n.running = 1;
@@ -557,10 +558,136 @@ int main() {
         bat.stored = 10;
         CHECK(power_state(true, bat, 600, false) == PowerState::NoGenerator);
         CHECK(power_text(PowerState::NoCable, Network{}, 2000, false).first == "Power: no cable");
+        CHECK(power_text(PowerState::NoCable, Network{}, 2000, false, "the plug socket low on the back").second.find("the plug socket low on the back") != std::string::npos);
+        CHECK(power_text(PowerState::NoCable, Network{}, 2000, true).second.find("2 m") != std::string::npos);   // the fallback's text
         CHECK(power_text(PowerState::NoGenerator, off, 2000, false).first == "Power: no generator running");
         auto con = power_text(PowerState::Connected, g, 2000, false);
         CHECK(con.first == "Power: connected" && con.second.find("2.0 kW") != std::string::npos && con.second.find("kWh") != std::string::npos);
         CHECK(watts_text(600) == "600 W" && watts_text(2500) == "2.5 kW");
+    }
+    {   // APOC_PORTS: every input and output of our compass-class parts has a face, on the part's boundary and its look
+        for (const auto& p : kParts) {
+            if (p.kind >= PartKind::Firebox) continue;   // steam and water: their own tests
+            auto faces = compass_faces(p);
+            int electric = 0;
+            for (const auto& f : faces) {
+                CHECK(face_on_part(f, p.cells));
+                CHECK(!f.node && f.what && std::string(f.what).size() > 8);
+                if (f.port == Port::Electric) ++electric;
+                CHECK(f.port == Port::Electric);   // no data readout, liquid, gas or shaft on these
+            }
+            CHECK(electric == (takes_power_cable(p) ? 1 : 0));
+            CHECK(port_types(p) == (takes_power_cable(p) ? kPortElectric : 0));
+            if (takes_power_cable(p)) CHECK(!electric_face_where(p.id).empty());
+            std::string e = part_entry(p, "meshes/components/x.mesh");
+            assetjson::Value v;
+            bool ok = true;
+            try { v = assetjson::Parser(e).parse(); } catch (const std::exception&) { ok = false; }
+            CHECK(ok);
+            if (!ok) continue;
+            int ports = 0, mounts = 0;
+            for (const auto& s : v.get("surfaces").array) {
+                if (s.get("type").text == "port") {
+                    ++ports;
+                    CHECK(int(s.get("gender").number) == 2 && s.get("size").array.size() == 2u);
+                } else if (s.get("type").text.empty()) {
+                    ++mounts;
+                    CHECK(int(s.get("dir").number) == 2 && int(s.get("size").array[0].number) == p.cells[0] && int(s.get("size").array[1].number) == p.cells[2]);
+                }
+            }
+            CHECK(ports == int(faces.size()) && mounts == 1);
+            CHECK(int(v.get("mateable_port_types").number) == port_types(p));
+        }
+        // Faces: the cells they cover and the boundary rule, in the stock size order.
+        Face f{Port::Electric, "t", 2, 3, 9, 5, 2, 3};
+        int lo[3], hi[3];
+        face_cells(f, lo, hi);
+        CHECK(lo[0] == 2 && hi[0] == 3 && lo[1] == 3 && hi[1] == 5 && lo[2] == 9 && hi[2] == 9);
+        Face side{Port::Liquid, "t", 0, 1, 4, 0, 3, 2};
+        face_cells(side, lo, hi);
+        CHECK(lo[2] == 4 && hi[2] == 6 && lo[1] == 1 && hi[1] == 2);   // dir 0/1: [z, y]
+        Face top{Port::Gas, "t", 1, 7, 2, 3, 2, 4};
+        face_cells(top, lo, hi);
+        CHECK(lo[0] == 1 && hi[0] == 2 && lo[2] == 2 && hi[2] == 5);   // dir 2/3: [x, z]
+        int cells[3] = {10, 8, 10};
+        CHECK(face_on_part(f, cells) && face_on_part(side, cells) && face_on_part(top, cells));
+        Face inside{Port::Electric, "t", 2, 3, 5, 5, 2, 2}, over{Port::Electric, "t", 9, 3, 9, 5, 2, 2};
+        CHECK(!face_on_part(inside, cells) && !face_on_part(over, cells));
+        CHECK(face_json(f).find("\"size\": [2, 3], \"dir\": 5, \"gender\": 2, \"type\": \"port\"") != std::string::npos);
+        CHECK(face_json(Face{Port::Torque, "t", 1, 2, 3, 1}).find("\"id\": \"torque\"") != std::string::npos);
+        CHECK(face_json(Face{Port::Gas, "t", 1, 2, 3, 4, 1, 1, true}).find("\"direction\": 4, \"type\": \"gas\"") != std::string::npos);
+        CHECK(mate_bits({f, side, top, Face{Port::Torque, "t", 0, 0, 0, 0}, Face{Port::Gas, "t", 0, 0, 0, 0, 1, 1, true}}) == (1 | 4 | 8));
+        // The shipped looks draw a port fitting on every face.
+        for (const auto& pf : kCompassFaces) {
+            const PartDef* p = part_def(pf.id);
+            CHECK(p != nullptr);
+            if (!p) continue;
+            anylaser::MeshBuilder mb;
+            CHECK(anyapocalypse::looks::build_bench_picked(mb, p->id, p->cells, 1.0 / 12));
+            CHECK(anyapocalypse::looks::look_touches_face(mb, pf.face, 1.0 / 12, -1.0 / 24, 0.003));
+            CHECK(!pf.face.fitted);
+        }
+    }
+    {   // APOC_PORTS: the town machines' port faces and the stock definitions patch
+        std::set<std::string> powered;
+        for (const auto& f : kFurniture) if (f.power == Power::Electric) powered.insert(f.id);
+        CHECK(int(powered.size()) == kFurniturePortCount);
+        for (const auto& fp : kFurniturePorts) {
+            CHECK(powered.count(fp.id) == 1);
+            CHECK(face_on_box(fp.face, fp.zone_lo, fp.zone_hi));
+            CHECK(fp.face.port == Port::Electric && !fp.face.node && fp.face.a >= 1 && fp.face.b >= 1);
+            CHECK(electric_face_where(fp.id) == fp.face.what);
+        }
+        // Made-up entries in the stock shape (not game data): one with ports already, one without the key, one whose
+        // zones don't hold its face, one we don't touch.
+        std::string stock = R"({
+    "definitions": [
+        {
+            "id": "fridge_a",
+            "class": "inventory",
+            "zones": [{"bounds_min": [0, 0, 1], "bounds_max": [7, 20, 7]}],
+            "surfaces": [
+                {"pos": [0, 0, 1], "size": [8, 6], "dir": 2}
+            ],
+            "tags_generated": "building,",
+            "inventory_ui_grid_size": [4, 6]
+        },
+        {
+            "id": "metal_lathe_a",
+            "zones": [{"bounds_min": [2, 0, 1], "bounds_max": [23, 14, 11]}],
+            "surfaces": [],
+            "mateable_port_types": 2
+        },
+        {
+            "id": "minifridge_a",
+            "zones": [{"bounds_min": [1, 0, 3], "bounds_max": [6, 7, 6]}],
+            "surfaces": [{"pos": [1, 0, 1], "size": [6, 6], "dir": 2}]
+        },
+        {"id": "sofa_a", "surfaces": [{"dir": 2}]}
+    ]
+})";
+        std::vector<std::string> patched, skipped;
+        std::string out = patch_stock_ports(stock, patched, skipped);
+        CHECK(!out.empty() && patched.size() == 2u && skipped.size() == 1u && skipped[0] == "minifridge_a");
+        assetjson::Value v;
+        bool ok = true;
+        try { v = assetjson::Parser(out).parse(); } catch (const std::exception&) { ok = false; }
+        CHECK(ok);
+        if (ok) {
+            const auto& d = v.get("definitions").array;
+            CHECK(d.size() == 4u);
+            CHECK(int(d[0].get("mateable_port_types").number) == 1 && d[0].get("surfaces").array.size() == 2u);
+            const auto& face = d[0].get("surfaces").array[1];
+            CHECK(face.get("type").text == "port" && int(face.get("gender").number) == 2 && int(face.get("dir").number) == 4);
+            CHECK(int(face.get("pos").array[0].number) == 5 && int(face.get("pos").array[2].number) == 1);
+            CHECK(d[0].get("tags_generated").text == "building,port," && d[0].get("inventory_ui_grid_size").array.size() == 2u);
+            CHECK(int(d[1].get("mateable_port_types").number) == 3 && d[1].get("surfaces").array.size() == 1u);
+            CHECK(d[2].get("surfaces").array.size() == 1u && d[2].get("mateable_port_types").kind == 'n');   // skipped: stock
+            CHECK(out.find(R"({"id": "sofa_a", "surfaces": [{"dir": 2}]})") != std::string::npos);        // untouched bytes
+        }
+        std::vector<std::string> p2, s2;
+        CHECK(patch_stock_ports("{\"definitions\": [{\"id\": \"sofa_a\"}]}", p2, s2).empty() && p2.empty());
+        CHECK(patch_stock_ports("not json", p2, s2).empty());
     }
     {   // APOC_FURN: the stock furniture table
         std::set<std::string> fid;

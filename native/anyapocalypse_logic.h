@@ -561,11 +561,11 @@ inline double cell_metres() { return 1.0 / 12.0; }
 // tool links ports. Which port a face takes is the definition's mateable_port_types bit set (stock: electric_port 1,
 // data_port 2, battery and lights 3). Our powered parts get bit 1 too; the mod reads, once a second, which game
 // island each port's mated part sits on (the game floods islands itself) and does the sums below per island.
-inline constexpr int kPortElectric = 1, kPortData = 2;
+inline constexpr int kPortElectric = 1, kPortData = 2, kPortLiquid = 4, kPortGas = 8;
 inline bool takes_power_cable(const PartDef& p) {
     return p.kind == PartKind::Generator || p.kind == PartKind::Fridge || (p.kind == PartKind::Bench && kBenchPower[int(p.bench)] == Power::Electric);
 }
-inline int port_types(const PartDef& p) { return kPortData | (takes_power_cable(p) ? kPortElectric : 0); }
+inline int port_types(const PartDef& p);   // the bits its port faces take (APOC_PORTS, below)
 // Watts: a bench draws while a job runs at it and needs that much spare to be called powered; a fridge always draws.
 inline constexpr double kBenchWatts[kBenchCount] = {0, 0, 0, 0, 2000, 600, 1500, 0, 0, 4000};
 inline constexpr double kFridgeWatts = 150;
@@ -573,7 +573,7 @@ inline double generator_watts(Fuel f) { return f == Fuel::Wood ? 2500 : f == Fue
 inline double part_watts(const PartDef& p) { return p.kind == PartKind::Fridge ? kFridgeWatts : p.kind == PartKind::Bench ? kBenchWatts[int(p.bench)] : 0; }
 inline constexpr double kChargeEfficiency = 0.9;   // a surplus charges the batteries on the network at 90%
 inline constexpr double kBatteryCoverSeconds = 60; // a battery short of a minute's draw counts as flat
-inline constexpr double kPlugRange = 2.0;          // metres: town furniture counts a powered electric port this close as its plug
+inline constexpr double kPlugRange = 2.0;          // metres: the fallback only (APOC_PORTS failed): a powered electric port this close is a town machine's plug
 
 // One electric island as the mod sums it: running generators feed it, consumers draw from it, stock batteries on
 // it buffer (their charge is the game's own vehicle_electric_content, which stock lights and motors also use).
@@ -615,13 +615,16 @@ inline std::string network_text(const Network& n) {
     return net + ".";
 }
 // The bench menu's power row: "Power: connected / no cable / no generator running / not enough", and the watts.
-inline std::pair<std::string, std::string> power_text(PowerState s, const Network& n, double watts, bool plug) {
+// `where`: the part's electric port face (electric_face_where); `plug`: the 2 m fallback for town furniture is on
+// (its stock definition could not be given a port face, APOC_PORTS).
+inline std::pair<std::string, std::string> power_text(PowerState s, const Network& n, double watts, bool plug, const std::string& where = "") {
     std::string need = "Draws " + watts_text(watts) + " while it works. ";
     std::string net = network_text(n);
     switch (s) {
         case PowerState::NoCable:
             return {"Power: no cable", need + (plug ? "Put a stock electric port within 2 m of it and cable that port to a generator's port."
-                                                    : "Bolt a stock electric port on it and run the electric cable to a port on a generator.")};
+                                                    : "Bolt a stock electric port on " + (where.empty() ? std::string("its electric port face") : where) +
+                                                          " and run the electric cable to the port on a generator's output.")};
         case PowerState::NoGenerator:
             return {"Power: no generator running", need + (n.generators ? "The generator on its cable has no fuel. " : "Nothing on its cable makes power. ") + net};
         case PowerState::Short: return {"Power: not enough", need + net};
@@ -632,8 +635,9 @@ inline std::pair<std::string, std::string> power_text(PowerState s, const Networ
 // ------------------------------------------------------------------ APOC_FURN: the towns' own machines as benches
 // Building furniture (class "furniture", is_building_furniture) does nothing in the stock game. These ids work as
 // one of our parts wherever they stand (in a town building or placed in a base): look + E for its menu, or the
-// Workshop (K) within 4 m. `power` replaces the part's own need: machines need a cable from a generator (through an
-// electric port within kPlugRange, as stock furniture takes no port), hand tools and town cookers need nothing.
+// Workshop (K) within 4 m. `power` replaces the part's own need: machines need a cable from a generator, through a
+// stock electric port bolted on the port face the mod gives their stock definition (kFurniturePorts, APOC_PORTS);
+// hand tools and town cookers need nothing.
 // `use_key` false: an inventory-class piece (cookers, fridges) keeps E for its own storage and works from the Workshop.
 // Town water (anyapocalypse_water.h town_supply): a water tank and a cooler work as refill points (as a Rain Catcher).
 struct FurnitureDef { const char* id; const char* as_part; Power power; bool use_key; double radius; };
@@ -686,6 +690,170 @@ inline Power power_need(const PartDef& p, const FurnitureDef* f) {
     if (f) return f->power;
     if (p.kind == PartKind::Fridge) return Power::Electric;
     return p.kind == PartKind::Bench ? kBenchPower[int(p.bench)] : Power::None;
+}
+
+// ------------------------------------------------------------------ APOC_PORTS: where each input and output joins
+// Nate 2026-12-09: "make sure all the models we use have the connection spots needed for all inputs and outputs".
+// A stock part takes another (a port, a pipe, a shaft) on a definition "surface": "pos" its first cell (1/12 m
+// cells of the part's grid), "dir" the side of that cell it faces (0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z), "size" how
+// many cells it spans, in the stock order (dir 0/1 [z, y], dir 2/3 [x, z], dir 4/5 [x, y]: alternator_motor,
+// radiator). A stock port (electric_port, liquid_port, gas_port, data_port: one male 1-cell face) bolts on any
+// female "port" surface that encompasses it, when both definitions' mateable_port_types share a bit
+// (vehicle_component_util.is_surface_type_gender_compatible / test_surfaces_matable, 0.1.27 decompile): 1 electric,
+// 2 data, 4 liquid, 8 gas. The bits are the definition's, not the face's: any port the part takes fits any of its
+// port faces, so each part gets port faces only where a real one has the joint. Torque faces ("type": "torque",
+// "id": "torque") take shafts and belts; a gas logic node (steam firebox and engine) is where a pipe joins the
+// part itself. Every face sits on the part's boundary, on the spot of its look that has the fitting.
+enum class Port : uint8_t { Electric, Data, Liquid, Gas, Torque };
+inline constexpr const char* kPortNames[] = {"electric", "data", "liquid", "gas", "torque"};
+struct Face {
+    Port port;
+    const char* what;          // what joins there, for menus and the check sheet
+    int x, y, z, dir;          // first cell and side
+    int a = 1, b = 1;          // size in the stock order (above)
+    bool node = false;         // a gas logic node (the pipe joins the part itself), not a surface
+    bool fitted = false;       // the look already has its flange, tap or shaft there (no port fitting added)
+};
+inline int port_bit(Port p) { return p == Port::Electric ? kPortElectric : p == Port::Data ? kPortData : p == Port::Liquid ? kPortLiquid : p == Port::Gas ? kPortGas : 0; }
+// The cells a face covers (lo..hi inclusive).
+inline void face_cells(const Face& f, int lo[3], int hi[3]) {
+    lo[0] = hi[0] = f.x; lo[1] = hi[1] = f.y; lo[2] = hi[2] = f.z;
+    if (f.dir <= 1) { hi[2] += f.a - 1; hi[1] += f.b - 1; }
+    else if (f.dir <= 3) { hi[0] += f.a - 1; hi[2] += f.b - 1; }
+    else { hi[0] += f.a - 1; hi[1] += f.b - 1; }
+}
+// Whether the face lies on the side `dir` of the box lo..hi (cells, inclusive) and inside it.
+inline bool face_on_box(const Face& f, const int blo[3], const int bhi[3]) {
+    int lo[3], hi[3];
+    face_cells(f, lo, hi);
+    for (int i = 0; i < 3; ++i) if (lo[i] < blo[i] || hi[i] > bhi[i]) return false;
+    if (f.a < 1 || f.b < 1 || f.dir < 0 || f.dir > 5) return false;
+    int axis = f.dir / 2;
+    return f.dir % 2 ? lo[axis] == bhi[axis] : lo[axis] == blo[axis];
+}
+inline bool face_on_part(const Face& f, const int cells[3]) {
+    int lo[3] = {0, 0, 0}, hi[3] = {cells[0] - 1, cells[1] - 1, cells[2] - 1};
+    return face_on_box(f, lo, hi);
+}
+inline int mate_bits(const std::vector<Face>& faces) {
+    int m = 0;
+    for (const auto& f : faces) if (!f.node) m |= port_bit(f.port);
+    return m;
+}
+inline std::string cells_text(int x, int y, int z) { return "[" + std::to_string(x) + ", " + std::to_string(y) + ", " + std::to_string(z) + "]"; }
+// The face as a definition surface (a torque face as the stock alternator's), or a gas node as a logic node.
+inline std::string face_json(const Face& f) {
+    std::string pos = cells_text(f.x, f.y, f.z);
+    if (f.node) return "{\"pos\": " + pos + ", \"direction\": " + std::to_string(f.dir) + ", \"type\": \"gas\"}";
+    if (f.port == Port::Torque) return "{\"id\": \"torque\", \"pos\": " + pos + ", \"dir\": " + std::to_string(f.dir) + ", \"type\": \"torque\"}";
+    return "{\"pos\": " + pos + ", \"size\": [" + std::to_string(f.a) + ", " + std::to_string(f.b) + "], \"dir\": " + std::to_string(f.dir) +
+           ", \"gender\": 2, \"type\": \"port\"}";
+}
+
+// Our placed parts on the compass_sensor class (benches, generators, utility, base pieces): an electric face where
+// the part takes or gives power, nothing else (the class's north_angle readout means nothing on a bench, so no data
+// faces). Placed on the shipped looks (anyapocalypse_bench_mesh.h picked_bench), which draw a port fitting there.
+struct PartFace { const char* id; Face face; };
+inline constexpr PartFace kCompassFaces[] = {
+    {"apoc_bench_machine_shop", {Port::Electric, "the supply box on the back of the headstock cabinet", 2, 2, 9, 5, 2, 2}},
+    {"apoc_bench_electronics", {Port::Electric, "the supply box on the back of the drawer unit", 2, 2, 7, 5, 2, 2}},
+    {"apoc_bench_refinery", {Port::Electric, "the supply box low on the back of the brick firebox (pump and heater)", 3, 1, 13, 5, 2, 2}},
+    {"apoc_bench_fab_lab", {Port::Electric, "the control box on the back of the parts table", 15, 2, 11, 5, 2, 2}},
+    {"apoc_gen_wood", {Port::Electric, "the terminal box on the dynamo's back end (power out)", 9, 1, 9, 5, 2, 2}},
+    {"apoc_gen_coal", {Port::Electric, "the terminal box on the right of the alternator housing (power out)", 13, 3, 5, 1, 2, 2}},
+    {"apoc_gen_diesel", {Port::Electric, "the output socket on the right side of the sound box (power out)", 13, 2, 4, 1, 2, 2}},
+    {"apoc_fridge", {Port::Electric, "the plug socket low on the back", 6, 1, 9, 5, 2, 2}},
+};
+inline std::vector<Face> compass_faces(const PartDef& p) {
+    std::vector<Face> v;
+    for (const auto& f : kCompassFaces) if (std::string(p.id) == f.id) v.push_back(f.face);
+    return v;
+}
+inline int port_types(const PartDef& p) { return mate_bits(compass_faces(p)); }
+
+// Town furniture that needs power (kFurniture Power::Electric): the port face the mod adds to its stock definition
+// when the game loads vehicle_component_definitions.json (APOC_PORTS, anyapocalypse_mod.cpp hk_part_add). `zone` is
+// the stock zone the face sits on (the furniture fronts face +z: their backs, uprights and tall units sit at the
+// zone's low z, a cell off the wall); the patch skips an entry whose stock zones no longer hold the face.
+struct FurniturePort { const char* id; int zone_lo[3], zone_hi[3]; Face face; };
+inline constexpr FurniturePort kFurniturePorts[] = {
+    {"metal_lathe_a", {2, 0, 1}, {23, 14, 11}, {Port::Electric, "the motor's supply box low on the back, under the headstock", 19, 3, 1, 4, 2, 2}},
+    {"metal_milling_machine_a", {5, 2, 2}, {10, 9, 14}, {Port::Electric, "the switch box on the right of the column", 10, 4, 6, 1, 2, 2}},
+    {"metal_bandsaw_a", {1, 0, 1}, {14, 6, 7}, {Port::Electric, "the motor box on the right end of the stand", 14, 2, 3, 1, 2, 2}},
+    {"lab_table_a", {1, 20, 1}, {14, 21, 1}, {Port::Electric, "the power strip along the top of the shelf back", 7, 20, 1, 4, 2, 2}},
+    {"lab_table_c", {1, 20, 12}, {14, 21, 12}, {Port::Electric, "the power strip along the top of the middle shelf", 7, 20, 12, 4, 2, 2}},
+    {"science_lab_table_a", {12, 0, 1}, {19, 6, 14}, {Port::Electric, "the socket low on the back of the middle cabinet", 15, 2, 1, 4, 2, 2}},
+    {"lab_chemistry_diagnostics_machine_a", {0, 0, 1}, {34, 12, 14}, {Port::Electric, "the supply socket low on the back", 30, 2, 1, 4, 2, 2}},
+    {"lab_automated_analyser_a", {0, 0, 1}, {23, 11, 14}, {Port::Electric, "the supply socket low on the back", 20, 2, 1, 4, 2, 2}},
+    {"lab_centrifuge_a", {0, 0, 1}, {7, 11, 10}, {Port::Electric, "the supply socket low on the back", 3, 2, 1, 4, 2, 2}},
+    {"lab_standing_autoclave_a", {0, 0, 1}, {7, 12, 10}, {Port::Electric, "the supply socket low on the back", 3, 2, 1, 4, 2, 2}},
+    {"fridge_a", {0, 0, 1}, {7, 20, 7}, {Port::Electric, "the plug socket low on the back", 5, 1, 1, 4, 2, 2}},
+    {"restaurant_fridge_a", {0, 0, 1}, {15, 25, 7}, {Port::Electric, "the plug socket low on the back", 13, 1, 1, 4, 2, 2}},
+    {"minifridge_a", {1, 0, 1}, {6, 7, 6}, {Port::Electric, "the plug socket low on the back", 4, 1, 1, 4, 2, 2}},
+    {"store_freezer_a", {0, 0, 0}, {23, 10, 13}, {Port::Electric, "the plug socket low on the right end", 23, 1, 6, 1, 2, 2}},
+    {"lab_fridge_a", {1, 0, 1}, {14, 23, 14}, {Port::Electric, "the plug socket low on the back", 11, 1, 1, 4, 2, 2}},
+    {"lab_fridge_b", {1, 0, 1}, {6, 19, 7}, {Port::Electric, "the plug socket low on the back", 4, 1, 1, 4, 2, 2}},
+};
+inline constexpr int kFurniturePortCount = int(sizeof(kFurniturePorts) / sizeof(kFurniturePorts[0]));
+inline const FurniturePort* furniture_port(const std::string& id) {
+    for (const auto& f : kFurniturePorts) if (id == f.id) return &f;
+    return nullptr;
+}
+// The stock definitions file (rom/data/vehicle_component_definitions.json, read from the player's own game at load)
+// with each kFurniturePorts entry given its port face: the face appended to "surfaces", mateable_port_types gaining
+// the face's bit, "port," in tags_generated. Every other byte is the stock text. An entry is skipped (left stock)
+// when its zones don't hold the face. Returns "" when the text isn't the definitions file or nothing was patched.
+inline std::string patch_stock_ports(const std::string& text, std::vector<std::string>& patched, std::vector<std::string>& skipped) {
+    assetjson::Value root;
+    try { root = assetjson::Parser(text).parse(); } catch (const std::exception&) { return {}; }
+    const auto& defs = root.get("definitions");
+    if (root.kind != 'o' || defs.kind != 'a') return {};
+    struct Edit { size_t begin, end; std::string text; };
+    std::vector<Edit> edits;
+    auto ints = [](const assetjson::Value& v, int out[3]) {
+        out[0] = out[1] = out[2] = 0;
+        if (v.kind != 'a') return;
+        for (size_t i = 0; i < 3 && i < v.array.size(); ++i) out[i] = int(v.array[i].number);
+    };
+    std::set<std::string> done;
+    for (const auto& d : defs.array) {
+        if (d.kind != 'o') continue;
+        const std::string& id = d.get("id").text;
+        const FurniturePort* fp = furniture_port(id);
+        if (!fp || done.count(id)) continue;
+        done.insert(id);
+        bool held = false;
+        for (const auto& z : d.get("zones").array) {
+            int lo[3], hi[3];
+            ints(z.get("bounds_min"), lo); ints(z.get("bounds_max"), hi);
+            if (face_on_box(fp->face, lo, hi)) held = true;
+        }
+        const auto& surf = d.get("surfaces");
+        const auto& mate = d.get("mateable_port_types");
+        bool closes = d.end >= 1 && text[d.end - 1] == '}';
+        if (!held || surf.kind != 'a' || surf.end <= surf.begin + 1 || text[surf.end - 1] != ']' || (mate.kind != 'd' && !closes)) { skipped.push_back(id); continue; }
+        std::string face = face_json(fp->face);
+        edits.push_back({surf.end - 1, surf.end - 1, std::string(surf.array.empty() ? "" : ", ") + face});
+        int bit = port_bit(fp->face.port);
+        if (mate.kind == 'd') edits.push_back({mate.begin, mate.end, std::to_string(int(mate.number) | bit)});
+        else edits.push_back({d.end - 1, d.end - 1, ", \"mateable_port_types\": " + std::to_string(bit)});
+        const auto& tags = d.get("tags_generated");
+        if (tags.kind == 's' && tags.text.find("port,") == std::string::npos && tags.text.find_first_of("\"\\") == std::string::npos)
+            edits.push_back({tags.begin, tags.end, "\"" + tags.text + "port,\""});
+        patched.push_back(id);
+    }
+    if (patched.empty()) return {};
+    std::sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.begin > b.begin; });
+    std::string out = text;
+    for (const auto& e : edits) out.replace(e.begin, e.end - e.begin, e.text);
+    try { assetjson::Parser(out).parse(); } catch (const std::exception&) { patched.clear(); return {}; }
+    return out;
+}
+// Where a thing's electric port goes, for the menu's "no cable" row: ours or a town machine's.
+inline std::string electric_face_where(const std::string& id) {
+    if (const FurniturePort* f = furniture_port(id)) return f->face.what;
+    for (const auto& f : kCompassFaces) if (id == f.id && f.face.port == Port::Electric) return f.face.what;
+    return {};
 }
 
 // ------------------------------------------------------------------ recipes
@@ -1427,29 +1595,28 @@ inline std::string gun_entry(const std::string& tmpl, const GunDef& g) {
 }
 
 // A placed part: a compass_sensor clone (the AnyLaser / GpsPart route) of the given size, no data channels but
-// the class's own. Benches carry the "port" surfaces so they can be bolted to a truck (mobile workshop).
+// the class's own. It stands on its whole bottom face (a mount face, as the stock furniture's: on a floor, a block or
+// a truck bed) and takes a stock port only on its APOC_PORTS faces (compass_faces: the electric ones).
 inline std::string part_entry(const PartDef& p, const std::string& mesh_path) {
     char zone[96];
     std::snprintf(zone, sizeof zone, "[%d, %d, %d]", std::max(0, p.cells[0] - 1), std::max(0, p.cells[1] - 1), std::max(0, p.cells[2] - 1));
     const char* category = p.kind == PartKind::Base ? "building" : p.kind == PartKind::Bench ? "storage" : "electric";
+    auto faces = compass_faces(p);
+    std::string surfaces = "        {\"pos\": [0, 0, 0], \"size\": [" + std::to_string(std::max(1, p.cells[0])) + ", " + std::to_string(std::max(1, p.cells[2])) + "], \"dir\": 2}";
+    for (const auto& f : faces) surfaces += ",\n        " + face_json(f);
     return std::string("    {\n      \"id\": ") + quoted(p.id) + ",\n      \"name\": " + quoted(p.name) +
            ",\n      \"description\": " + quoted(p.text) + R"(,
       "class": "compass_sensor",
       "zones": [{"bounds_max": )" + zone + R"(}],
       "interaction_zones": [],
       "surfaces": [
-        {"dir": 0, "gender": 2, "type": "port"},
-        {"dir": 1, "gender": 2, "type": "port"},
-        {"dir": 2, "gender": 2, "type": "port"},
-        {"dir": 3, "gender": 2, "type": "port"},
-        {"dir": 4, "gender": 2, "type": "port"},
-        {"dir": 5, "gender": 2, "type": "port"}
+)" + surfaces + R"(
       ],
       "logic_nodes": [],
       "mesh_static": {"mesh_path": )" + quoted(mesh_path) + R"(},
       "meshes_dynamic": [],
       "category": ")" + category + R"(",
-      "tags_generated": "port,",
+      "tags_generated": ")" + (faces.empty() ? "" : "port,") + R"(",
       "inspection_geometry": [],
       "mateable_port_types": )" + std::to_string(port_types(p)) + R"(,
       "data_descriptors": [{"type": "type_f64_output", "name": "north_angle"}],
