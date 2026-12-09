@@ -21,7 +21,7 @@
 
 namespace anyapocalypse::logic {
 
-inline constexpr const char* kVersion = "0.1.7";
+inline constexpr const char* kVersion = "0.1.8";
 
 // ------------------------------------------------------------------ random numbers (deterministic, seeded)
 inline uint64_t mix(uint64_t x) {
