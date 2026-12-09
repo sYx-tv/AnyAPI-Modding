@@ -708,6 +708,86 @@ int main() {
         CHECK(power_need(*part_def("apoc_bench_stove"), nullptr) == Power::Fuel && power_need(*part_def("apoc_fridge"), nullptr) == Power::Electric);
         CHECK(furniture("fridge_a") && furniture("shelving_d") && furniture("saw_a") && furniture("lab_standing_autoclave_a") && !furniture("sofa_a") && !furniture("apoc_bench_sawmill"));
     }
+    {   // bunker bosses (phase 1): off until Nate approves the looks; 3 per bunker, escalating, one final per bunker
+        static_assert(!kBossesEnabled, "boss looks are not approved yet");
+        CHECK(kBossCount == 3 * kBunkerCount);
+        std::set<std::string> bids;
+        const std::set<std::string> bases = {"basic", "fast", "tank", "acid"};
+        for (const auto& z : kZombies) bids.insert(z.id);
+        for (const auto& b : kBosses) {
+            CHECK(bids.insert(b.id).second);
+            CHECK(std::string(b.id).rfind("apoc_boss_", 0) == 0);
+            CHECK(bases.count(b.base));
+            CHECK(b.bunker >= 0 && b.bunker < kBunkerCount);
+            CHECK(ability_count(b.abilities) >= 1 && ability_count(b.abilities) <= 3);
+            CHECK(((b.abilities & AbPlating) != 0) == (b.plating > 0));
+            CHECK(((b.abilities & AbEnrage) != 0) == (b.enrage_at > 0));
+            if (b.abilities & AbSummon) CHECK(b.summon_at > 0 && b.summon_at < 1 && b.summon_count > 0);
+            if ((b.abilities & AbSummon) || (b.abilities & AbScream)) {
+                bool kind = false;
+                for (const auto& z : kZombies) if (b.summon_kind && std::string(b.summon_kind) == z.id) kind = true;
+                CHECK(kind);
+            }
+            if (b.abilities & AbAcidSpit) CHECK(std::string(b.base) == "acid");
+            CHECK(b.health >= 5 * 6.0 && b.damage > 0.1 && b.run > 1.0 && b.scale >= 1.0 && b.scale <= 1.6);   // all far above a stock walker
+            int drops = 0;
+            for (const auto& d : b.drops) if (d.id) {
+                ++drops;
+                CHECK(d.min >= 1 && d.max >= d.min);
+                const Material* m = material(d.id);
+                CHECK(boss_material(d.id) || (m && (m->kind == MatKind::Bunker || std::string(d.id) == "apoc_blueprint")));
+            }
+            CHECK(drops >= 2);
+        }
+        for (int k = 0; k < kBunkerCount; ++k) {
+            int finals = 0, a = 0, bb = 0;
+            for (const auto& b : kBosses) if (b.bunker == k) (b.role == BossRole::Final ? finals : b.role == BossRole::MiniA ? a : bb)++;
+            CHECK(finals == 1 && a == 1 && bb == 1);
+            const BossDef *ma = bunker_boss(k, BossRole::MiniA), *mb = bunker_boss(k, BossRole::MiniB), *fi = bunker_boss(k, BossRole::Final);
+            CHECK(ma && mb && fi);
+            if (!ma || !mb || !fi) continue;
+            CHECK(ma->health < mb->health && mb->health < fi->health);
+            CHECK(ma->damage <= mb->damage && mb->damage < fi->damage);
+            CHECK(ma->scale < mb->scale && mb->scale < fi->scale);
+            CHECK(boss_threat(*ma) < boss_threat(*mb) && boss_threat(*mb) < boss_threat(*fi));
+            CHECK(std::string(fi->base) == "tank");   // the final boss is always the big body
+            bool reactor = false;
+            for (const auto& d : fi->drops) if (d.id && boss_material(d.id)) reactor = true;
+            CHECK(reactor);   // every final drops a boss-only material
+            if (k > 0) {   // later bunkers are harder too
+                CHECK(fi->health > bunker_boss(k - 1, BossRole::Final)->health);
+                CHECK(boss_threat(*fi) > boss_threat(*bunker_boss(k - 1, BossRole::Final)));
+                CHECK(ma->health > bunker_boss(k - 1, BossRole::MiniA)->health && mb->health > bunker_boss(k - 1, BossRole::MiniB)->health);
+            }
+        }
+        CHECK(bunker_boss(4, BossRole::Final) == bunker_boss(1, BossRole::Final) && boss("apoc_boss_colonel") && !boss("apoc_armoured"));
+        CHECK(boss_progress(0) == 1.0 && boss_progress(2) > boss_progress(1) && boss_progress(9) == boss_progress(3));
+        for (const auto& m : kBossMaterials) { CHECK(!material(m.id)); CHECK(ids.insert(m.id).second); }   // proposed, not shipped
+        CHECK(sizeof(kBossMaterials) / sizeof(kBossMaterials[0]) >= 4);
+        // plating: guns mostly soak, melee breaks it, explosions ignore it, acid and falls pass
+        double pool = 10;
+        CHECK(std::fabs(plating_absorb(pool, 1.0, 1) - 0.2) < 1e-9 && std::fabs(pool - 9.2) < 1e-9);
+        CHECK(std::fabs(plating_absorb(pool, 1.0, 0) - 0.5) < 1e-9 && std::fabs(pool - 7.7) < 1e-9);
+        CHECK(std::fabs(plating_absorb(pool, 1.0, 4) - 1.0) < 1e-9 && std::fabs(pool - 5.7) < 1e-9);
+        CHECK(plating_absorb(pool, 1.0, 6) == 1.0 && std::fabs(pool - 5.7) < 1e-9);
+        pool = 0.4;   // the last of it: 0.5 of the hit caught (20% through), the other 0.5 full
+        CHECK(std::fabs(plating_absorb(pool, 1.0, 1) - 0.6) < 1e-9 && pool == 0);
+        CHECK(plating_absorb(pool, 1.0, 1) == 1.0);
+        const BossDef* w = boss("apoc_boss_warden");
+        CHECK(w && boss_triggers(*w, 0.6, 0.45).summon && !boss_triggers(*w, 0.45, 0.4).summon && !boss_triggers(*w, 0.6, 0.45).enrage);
+        CHECK(w && boss_triggers(*w, 0.3, 0.2).enrage && !boss_triggers(*boss("apoc_boss_sergeant"), 0.9, 0.1).enrage);
+        // placement: final on the last layer; minis on two different earlier layers (B the deeper); one-layer bunkers
+        for (uint64_t s = 1; s < 400; ++s)
+            for (int layers = 1; layers <= 6; ++layers) {
+                BossPlan p = boss_plan(s * 7919, layers);
+                CHECK(p.final_layer == layers - 1);
+                if (layers >= 3) CHECK(p.mini_a_layer != p.mini_b_layer && p.mini_a_layer < p.final_layer && p.mini_b_layer < p.final_layer && p.mini_a_layer < p.mini_b_layer);
+                if (layers == 2) CHECK(p.mini_a_layer == 0 && p.mini_b_layer == 0);
+                if (layers == 1) CHECK(p.mini_a_layer == 0 && p.mini_b_layer == 0);
+            }
+        CHECK(boss_pick_room(5, 1, 0) == -1 && boss_pick_room(5, 2, 0) == 1 && boss_pick_room(5, 3, 0, 1) == 2 && boss_pick_room(5, 0) == -1);
+        for (uint64_t s = 0; s < 200; ++s) { int r = boss_pick_room(s, 5, 2); CHECK(r >= 0 && r < 5 && r != 2); }
+    }
     std::printf("anyapocalypse_logic: %s (%d failures)\n", failures ? "FAIL" : "ok", failures);
     {   // item looks: mesh, hidden dynamic meshes, floor box; every item has a picked design
         const double lo[3] = {-0.1, 0, -0.05}, hi[3] = {0.1, 0.2, 0.05};

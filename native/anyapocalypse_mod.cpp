@@ -102,6 +102,15 @@ constexpr ptrdiff_t server_inventory_defs = 4032;   // its m_definitions vector 
 constexpr ptrdiff_t server_component_defs = 4200 + 8;
 constexpr ptrdiff_t server_zombie_defs = 4392 + 8;
 constexpr ptrdiff_t server_loot_level = 5400;
+// Bunkers (0.2.0 reference types; APOC_BOSSES only)
+constexpr ptrdiff_t server_dungeons = 2200;          // server_scene.m_dungeons (dungeon_manager)
+constexpr ptrdiff_t dungeons_completed = 152;        // dungeon_manager.m_completed_count
+constexpr ptrdiff_t dungeon_transform = 8 + 24;      // server_scene.dungeon.m_transform (property_mat34 _m_value)
+constexpr ptrdiff_t dungeon_tiles = 224 + 24;        // m_tiles (tile_container) -> _m_elements vector<ref<tile>>
+constexpr ptrdiff_t dungeon_layers = 456;            // m_layers vector<server_scene.dungeon.layer>
+constexpr ptrdiff_t tile_definition = 64, tile_transform = 72 + 24, tile_layer = 312;
+constexpr ptrdiff_t tiledef_creatures = 160, tiledef_entities = 200;   // creature spots (96 B: mat34), entities (144 B)
+constexpr ptrdiff_t tiledef_entity_type = 96;        // entity_spawn_position.m_type (string)
 constexpr ptrdiff_t peer_position = 0x1a18;
 constexpr ptrdiff_t peer_actor = 6648;
 constexpr ptrdiff_t actor_inventory = 1920;
@@ -179,6 +188,7 @@ using transform_t = void (*)(Mat34* ret, const uint8_t* object);
 using create_zombie_t = void (*)(uint8_t** ret, uint8_t* actors, uint8_t* scene, const uint8_t* definition, const Mat34* at, const Vec3* target);
 using create_zombie_plain_t = void (*)(uint8_t** ret, uint8_t* actors, uint8_t* scene, const uint8_t* definition, const Mat34* at);
 using generate_loot_t = void (*)(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* level);
+using dungeon_populate_t = void (*)(uint8_t* dungeon, uint8_t* scene, const int32_t* dungeon_id, const int32_t* layer);
 using destroy_prop_t = void (*)(uint8_t* props, const int32_t* id, uint8_t* physics, uint8_t* tiles);
 using prop_damage_t = void (*)(uint8_t* prop, uint8_t* physics, const Vec3* normal, const Vec3* at);
 using load_vegetation_t = void (*)(uint8_t* tile);
@@ -199,7 +209,7 @@ uint64_t workshop_action, use_action;
 std::atomic<bool> g_stop{false}, g_ready{false};
 std::atomic<uint32_t> g_mode{ANY_MODE_UNKNOWN};
 
-anymaker::cell_hook h_tick, h_inv_add, h_part_add, h_zombie_add, h_ammo_init, h_melee, h_loot, h_veg_server, h_veg_client;
+anymaker::cell_hook h_tick, h_inv_add, h_part_add, h_zombie_add, h_ammo_init, h_melee, h_loot, h_veg_server, h_veg_client, h_populate;
 destroy_prop_t destroy_prop;
 prop_damage_t prop_damage;
 get_by_id_t peer_by_id;
@@ -503,6 +513,38 @@ bool write_zombies(const std::filesystem::path& game) {
             if (!e.empty()) entries.push_back(e);
             break;
         }
+    }
+    // Bunker bosses (APOC_BOSSES): only once Nate has approved the looks. Never in the natural or room pools
+    // (spawn_probability 0, group size 0, tier -1): the populate hook places them.
+    if (L::kBossesEnabled) {
+        int bosses = 0;
+        for (const auto& z : L::kBosses) {
+            std::string base_id = std::string("zombie_") + z.base;
+            for (const auto& def : root.get("definitions").array) {
+                if (def.kind != 'o' || def.get("id").text != base_id) continue;
+                std::string entry = text.substr(def.begin, def.end - def.begin);
+                char b[12][48];
+                std::snprintf(b[0], 48, "%.4f", z.health);
+                std::snprintf(b[1], 48, "%.4f", z.walk);
+                std::snprintf(b[2], 48, "%.4f", z.run);
+                std::snprintf(b[3], 48, "%.4f", z.damage);
+                std::snprintf(b[4], 48, "%.1f", z.knockback);
+                std::snprintf(b[5], 48, "%.1f", z.jump_force);
+                std::snprintf(b[6], 48, "%.4f", num(def, "phys_capsule_radius", 0.2) * z.scale);
+                std::snprintf(b[7], 48, "%.4f", num(def, "phys_capsule_length", 0.6) * z.scale);
+                std::snprintf(b[8], 48, "[%d, %d, %d, 255]", z.eye[0], z.eye[1], z.eye[2]);
+                std::snprintf(b[9], 48, "%.3f", z.eye_scale);
+                std::snprintf(b[10], 48, "[0.0, %.3f, 0.12]", 1.62 * z.scale);   // eye height: unproven, check in game
+                std::string e = L::clone_entry(entry, {{"id", L::quoted(z.id)}, {"name", L::quoted(z.name)}, {"maximum_blood", b[0]}, {"move_speed_walk", b[1]},
+                                                        {"move_speed_run", b[2]}, {"attack_damage", b[3]}, {"attack_knockback", b[4]}, {"attack_jump_force", b[5]},
+                                                        {"phys_capsule_radius", b[6]}, {"phys_capsule_length", b[7]}, {"eye_shine_color", b[8]},
+                                                        {"eye_shine_scale", b[9]}, {"eye_shine_offset", b[10]}, {"spawn_probability", "0.0"},
+                                                        {"spawn_group_size", "0"}, {"spawn_tier", "-1"}});
+                if (!e.empty()) { entries.push_back(e); ++bosses; }
+                break;
+            }
+        }
+        log(bosses == L::kBossCount ? 0 : 1, "APOC_BOSSES defs=%d/%d", bosses, L::kBossCount);
     }
     if (entries.empty()) { log(1, "APOC_ZOMBIES ok=0 reason=no_base_kinds"); return false; }
     std::string out = "{\n  \"definitions\": [\n";
@@ -2346,6 +2388,88 @@ void hk_loot(uint8_t* tile, uint8_t* scene, const Mat34* at, const int32_t* leve
 }
 
 
+// Bunker bosses (APOC_BOSSES, off while L::kBossesEnabled is false: the hook is not even installed). After the game
+// fills a bunker layer (server_scene.dungeon.populate, once per layer as it first streams in), place this layer's
+// bosses from L::boss_plan: the final boss in the room whose tile has the button_destruct entity, the minis in
+// random other rooms with creature spots. Layers already populated in a save are not populated again, so a bunker
+// already visited keeps no bosses (likely). Abilities (plating, summon, enrage...) are phase 2, after approval.
+Mat34 compose(const Mat34& a, const Mat34& b) {
+    auto rot = [&](const double v[3], double out[3]) { for (int i = 0; i < 3; ++i) out[i] = a.v0[i] * v[0] + a.v1[i] * v[1] + a.v2[i] * v[2]; };
+    Mat34 r{};
+    rot(b.v0, r.v0); rot(b.v1, r.v1); rot(b.v2, r.v2); rot(b.t, r.t);
+    for (int i = 0; i < 3; ++i) r.t[i] += a.t[i];
+    return r;
+}
+struct BossRoom { uint8_t* tile = nullptr; const uint8_t* def = nullptr; bool button = false; };
+bool tiledef_has_entity(const uint8_t* def, const char* type) {
+    if (!anymaker::readable(def + off::tiledef_entities, sizeof(anymaker::gc_vector_raw))) return false;
+    anymaker::gc_vector_raw v; std::memcpy(&v, def + off::tiledef_entities, sizeof v);
+    if (v.count <= 0 || v.count > 256 || v.element_size != 144 || !v.buffer || v.capacity < v.count || !anymaker::readable(v.buffer, size_t(v.capacity) * 144)) return false;
+    for (int32_t i = 0; i < v.count; ++i) {
+        const uint8_t* e = v.buffer + size_t((int64_t(v.offset) + i) % v.capacity) * 144;
+        if (read_string(e + off::tiledef_entity_type) == type) return true;
+    }
+    return false;
+}
+bool boss_spawn(uint8_t* scene, uint8_t* dungeon, const BossRoom& room, const L::BossDef& b, int completed) {
+    const uint8_t* def = find_zombie_def(scene + off::server_zombie_defs, b.id);
+    if (!def || !create_zombie || !room.tile || !room.def) return false;
+    anymaker::gc_vector_raw spots; std::memcpy(&spots, room.def + off::tiledef_creatures, sizeof spots);
+    Mat34 local{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 1, 0}};
+    if (spots.count > 0 && spots.element_size == 96 && spots.buffer && spots.capacity >= spots.count && anymaker::readable(spots.buffer, size_t(spots.capacity) * 96))
+        std::memcpy(&local, spots.buffer + size_t(int64_t(spots.offset) % spots.capacity) * 96, sizeof local);
+    Mat34 d, t;
+    std::memcpy(&d, dungeon + off::dungeon_transform, sizeof d);
+    std::memcpy(&t, room.tile + off::tile_transform, sizeof t);
+    Mat34 at = compose(compose(d, t), local);
+    at.t[1] += 0.3;
+    uint8_t* z = nullptr;
+    create_zombie(&z, scene + off::server_actors, scene, def, &at);
+    log(z ? 0 : 1, "APOC_BOSS spawned=%d id=%s progress=%.2f at=(%.0f, %.0f, %.0f)", z ? 1 : 0, b.id, L::boss_progress(completed), at.t[0], at.t[1], at.t[2]);
+    return z != nullptr;
+}
+void boss_populate(uint8_t* dungeon, uint8_t* scene, int bunker, int layer) {
+    anymaker::gc_vector_raw layers; std::memcpy(&layers, dungeon + off::dungeon_layers, sizeof layers);
+    if (layers.count <= 0 || layers.count > 64 || layer < 0 || layer >= layers.count) return;
+    int completed = std::max(0, rd<int32_t>(scene + off::server_dungeons, off::dungeons_completed));
+    uint64_t seed = L::mix(uint64_t(uint32_t(rd<int32_t>(scene, off::server_world_seed))) * 31 + uint64_t(bunker) + 1);
+    L::BossPlan plan = L::boss_plan(seed, layers.count);
+    if (layer != plan.final_layer && layer != plan.mini_a_layer && layer != plan.mini_b_layer) return;
+    std::vector<BossRoom> rooms;
+    int button = -1;
+    vehicle_reads::for_each_ref(dungeon + off::dungeon_tiles, 4096, [&](uint8_t* tile) {
+        if (!anymaker::readable(tile, 320) || rd<int32_t>(tile, off::tile_layer) != layer) return true;
+        const uint8_t* def = rd<const uint8_t*>(tile, off::tile_definition);
+        if (!def || !anymaker::readable(def, 592)) return true;
+        BossRoom r{tile, def, tiledef_has_entity(def, "button_destruct")};
+        anymaker::gc_vector_raw spots; std::memcpy(&spots, def + off::tiledef_creatures, sizeof spots);
+        if (r.button) button = int(rooms.size());
+        if (r.button || spots.count > 0) rooms.push_back(r);
+        return true;
+    });
+    if (rooms.empty()) { log(1, "APOC_BOSS bunker=%d layer=%d rooms=0", bunker, layer); return; }
+    int final_room = -1, a_room = -1;
+    if (layer == plan.final_layer) {
+        final_room = button >= 0 ? button : int(rooms.size()) - 1;
+        if (const L::BossDef* f = L::bunker_boss(bunker, L::BossRole::Final)) boss_spawn(scene, dungeon, rooms[final_room], *f, completed);
+    }
+    if (layer == plan.mini_a_layer) {
+        a_room = L::boss_pick_room(seed ^ 0xA, int(rooms.size()), std::max(final_room, button));
+        if (const L::BossDef* m = L::bunker_boss(bunker, L::BossRole::MiniA); m && a_room >= 0) boss_spawn(scene, dungeon, rooms[a_room], *m, completed);
+    }
+    if (layer == plan.mini_b_layer) {
+        int room = L::boss_pick_room(seed ^ 0xB, int(rooms.size()), std::max(final_room, button), a_room);
+        if (const L::BossDef* m = L::bunker_boss(bunker, L::BossRole::MiniB); m && room >= 0) boss_spawn(scene, dungeon, rooms[room], *m, completed);
+    }
+    log(0, "APOC_BOSS bunker=%d layer=%d/%d rooms=%d button_room=%d plan=(a=%d b=%d final=%d)", bunker, layer, layers.count, int(rooms.size()), button,
+        plan.mini_a_layer, plan.mini_b_layer, plan.final_layer);
+}
+void hk_populate(uint8_t* dungeon, uint8_t* scene, const int32_t* dungeon_id, const int32_t* layer) {
+    reinterpret_cast<dungeon_populate_t>(h_populate.original)(dungeon, scene, dungeon_id, layer);
+    if (!L::kBossesEnabled || !g_ready || g_stop || !T.loaded || !T.defs_scanned || scene != T.scene || !dungeon || !layer) return;
+    APOC_TRY { boss_populate(dungeon, scene, dungeon_id ? *dungeon_id : 0, *layer); } APOC_EXCEPT { log(2, "APOC_BOSS ok=0 reason=native_exception"); }
+}
+
 // ================================================================== felled trees (vegetation hooks, every PC)
 // Trees are not replicated: the server and every client read a tile's vegetation positions from the game's own
 // data/tiles/vegetation files (environment_tile.load_vegetation) and build each tree from that list (the server
@@ -3220,6 +3344,7 @@ void remove_hooks() {
     h_veg_client.remove((void*)&hk_veg_client);
     h_veg_server.remove((void*)&hk_veg_server);
     h_loot.remove((void*)&hk_loot);
+    h_populate.remove((void*)&hk_populate);
     h_melee.remove((void*)&hk_melee);
     h_ammo_init.remove((void*)&hk_ammo_init);
     h_zombie_add.remove((void*)&hk_zombie_add);
@@ -3317,6 +3442,11 @@ void install() {
             void** c = route::cell(bind::dungeon_generate_loot);
             bool ok = c && h_loot.install(c, (void*)&hk_loot);
             log(ok ? 0 : 1, "APOC_HOOK bunker_loot=%d", ok ? 1 : 0);
+        }
+        if (L::kBossesEnabled) {   // APOC_BOSSES: not installed until Nate approves the boss looks
+            void** c = route::cell(bind::dungeon_populate);
+            bool ok = c && create_zombie && h_populate.install(c, (void*)&hk_populate);
+            log(ok ? 0 : 1, "APOC_HOOK bunker_bosses=%d", ok ? 1 : 0);
         }
         melee::install();   // client melee feel: per-item damage, reach and swing speed (every PC)
         pose::install();    // client held poses: each tool and weapon its own hold and swing (every PC)

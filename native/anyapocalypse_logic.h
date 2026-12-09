@@ -1477,6 +1477,176 @@ inline constexpr ZombieVariant kZombies[] = {
 inline constexpr int kZombieCount = int(sizeof(kZombies) / sizeof(kZombies[0]));
 inline constexpr double kBossHealth = 6.0;   // the bunker command centre's guardian (a scaled Armoured)
 
+// ------------------------------------------------------------------ bunker bosses (phase 1: design only)
+// Nate (2026-12-09): three bosses per bunker, each harder than the last, the hardest in the final room (the one
+// with the self-destruct button), two smaller ones on other random floors or rooms. He approves the looks first, so
+// nothing here spawns or registers while kBossesEnabled is false: no boss zombie definitions are written and the
+// bunker populate hook is not installed. Research notes (proven / likely / unproven) are in the comments below.
+//
+// The game has three bunkers, all built by the same generator (server_scene.dungeon_manager.create makes three
+// dungeon_location at fixed transforms; generate builds layer 0, mid layers and an end layer with the command
+// centre). There are no bunker types or tech tiers in the data: they differ by place, seed and keycard, and each
+// completed bunker raises dungeon_manager.m_completed_count (the loot tier). So the boss sets go by bunker id
+// (dungeon_location.m_unique_id, 0..2) with their themes, and every boss gets kBossProgressScale more health and
+// damage per bunker already completed, whatever order the bunkers are done in.
+inline constexpr bool kBossesEnabled = false;   // true only once Nate approves the looks
+inline constexpr double kBossProgressScale = 0.2;
+enum class BossRole { MiniA, MiniB, Final };
+// Abilities, each built from what the game has (see boss_ability_route for how sure each one is).
+enum BossAbility : uint32_t {
+    AbPlating = 1,    // armour pool: gun hits mostly soak into it until it breaks (zombie damage hook)
+    AbSummon = 2,     // calls a pack once when its health first drops under summon_at (create_zombie_attack)
+    AbEnrage = 4,     // faster and harder hitting under enrage_at (swaps to its _enraged twin definition)
+    AbCharge = 8,     // lunging hit with a big knock-down (attack_jump_force and attack_knockback)
+    AbAcidSpit = 16,  // the stock acid class's ranged acid attack and back-off (class "acid")
+    AbScream = 32,    // when it first sees you, calls nearby zombies to its position (create_zombie_investigate)
+    AbRegen = 64,     // heals back when it has not been hit for a while
+    AbInfect = 128,   // its hits add infection on top of the damage
+};
+struct BossDrop { const char* id; int min, max; };
+struct BossDef {
+    const char* id; const char* name; int bunker; BossRole role;
+    const char* base;     // stock zombie kind it is cloned from (zombie_<base>, keeps its class, anims and sounds)
+    double health;        // maximum_blood (stock zombie_basic 6, zombie_tank 18)
+    double walk, run;     // move_speed_walk / move_speed_run in m/s (basic 0.8 / 1.8, fast 0.8 / 4.0, tank 0.5 / 1.2)
+    double damage;        // attack_damage per hit (basic 0.1)
+    double knockback;     // attack_knockback (basic 200, tank 400)
+    double jump_force;    // attack_jump_force (default 200)
+    double scale;         // body scale for the client render hook and the capsule (looks: unproven until tested)
+    uint8_t eye[3]; double eye_scale;   // eye_shine_color / eye_shine_scale (stock 0: no glow)
+    uint32_t abilities;
+    double plating;       // AbPlating pool in blood units (0 = none)
+    double summon_at; int summon_count; const char* summon_kind;
+    double enrage_at;
+    BossDrop drops[4];
+};
+inline constexpr BossDef kBosses[] = {
+    // Bunker 1 (id 0): Quarantine Wing. Bio-hazard: chargers, acid and a hive that breeds.
+    {"apoc_boss_orderly", "The Orderly", 0, BossRole::MiniA, "fast", 30, 0.9, 4.2, 0.15, 300, 350, 1.08, {170, 230, 150}, 0.6,
+     AbCharge | AbEnrage, 0, 0, 0, nullptr, 0.3, {{"apoc_mutagen_gland", 1, 1}, {"apoc_circuit_core", 1, 2}}},
+    {"apoc_boss_incubator", "The Incubator", 0, BossRole::MiniB, "acid", 48, 0.7, 2.6, 0.18, 250, 200, 1.18, {200, 230, 40}, 0.8,
+     AbAcidSpit | AbSummon, 0, 0.5, 4, "apoc_crawler", 0, {{"apoc_mutagen_gland", 1, 2}, {"apoc_power_cell", 1, 1}}},
+    {"apoc_boss_mother", "Mother Culture", 0, BossRole::Final, "tank", 120, 0.5, 1.5, 0.28, 600, 300, 1.35, {120, 255, 60}, 1.1,
+     AbRegen | AbSummon | AbInfect, 0, 0.5, 6, "apoc_bloater", 0,
+     {{"apoc_mutagen_gland", 3, 4}, {"apoc_circuit_core", 2, 2}, {"apoc_blueprint", 2, 2}}},
+    // Bunker 2 (id 1): Garrison Armoury. Dead soldiers in their kit: plates that shrug off small arms.
+    {"apoc_boss_sergeant", "Sergeant Rot", 1, BossRole::MiniA, "basic", 42, 0.8, 2.2, 0.2, 300, 200, 1.1, {255, 170, 40}, 0.6,
+     AbPlating | AbScream, 18, 0, 3, "apoc_armoured", 0, {{"apoc_composite_plate", 1, 1}, {"apoc_military_alloy", 2, 2}}},
+    {"apoc_boss_breacher", "The Breacher", 1, BossRole::MiniB, "tank", 72, 0.6, 2.0, 0.3, 700, 500, 1.25, {255, 120, 30}, 0.8,
+     AbCharge | AbPlating, 30, 0, 0, nullptr, 0, {{"apoc_composite_plate", 1, 2}, {"apoc_military_alloy", 2, 3}}},
+    {"apoc_boss_colonel", "The Colonel", 1, BossRole::Final, "tank", 160, 0.6, 1.7, 0.35, 800, 300, 1.4, {255, 60, 30}, 1.1,
+     AbPlating | AbScream | AbEnrage, 60, 0, 6, "apoc_armoured", 0.3,
+     {{"apoc_composite_plate", 2, 3}, {"apoc_military_alloy", 3, 4}, {"apoc_blueprint", 2, 2}}},
+    // Bunker 3 (id 2): Reactor Command. The turbine and power crews: fast, burning, and the core's guardian.
+    {"apoc_boss_lineman", "The Lineman", 2, BossRole::MiniA, "fast", 54, 0.9, 4.6, 0.22, 350, 400, 1.12, {80, 180, 255}, 0.7,
+     AbCharge | AbEnrage, 0, 0, 0, nullptr, 0.4, {{"apoc_servo_actuator", 1, 1}, {"apoc_power_cell", 2, 2}}},
+    {"apoc_boss_stoker", "The Stoker", 2, BossRole::MiniB, "acid", 90, 0.7, 2.8, 0.3, 400, 250, 1.25, {255, 130, 20}, 0.9,
+     AbAcidSpit | AbPlating, 25, 0, 0, nullptr, 0, {{"apoc_servo_actuator", 1, 2}, {"apoc_power_cell", 2, 2}}},
+    {"apoc_boss_warden", "The Core Warden", 2, BossRole::Final, "tank", 220, 0.6, 1.9, 0.42, 900, 400, 1.5, {120, 240, 255}, 1.3,
+     AbPlating | AbSummon | AbEnrage, 80, 0.5, 6, "apoc_brute", 0.25,
+     {{"apoc_reactor_core", 1, 1}, {"apoc_power_cell", 3, 3}, {"apoc_circuit_core", 2, 2}, {"apoc_blueprint", 3, 3}}},
+};
+inline constexpr int kBossCount = int(sizeof(kBosses) / sizeof(kBosses[0]));
+inline constexpr int kBunkerCount = 3;
+inline constexpr const char* kBunkerThemes[kBunkerCount] = {"Quarantine Wing", "Garrison Armoury", "Reactor Command"};
+inline const BossDef* boss(const std::string& id) { for (const auto& b : kBosses) if (id == b.id) return &b; return nullptr; }
+inline const BossDef* bunker_boss(int bunker, BossRole role) {
+    for (const auto& b : kBosses) if (b.bunker == ((bunker % kBunkerCount) + kBunkerCount) % kBunkerCount && b.role == role) return &b;
+    return nullptr;
+}
+inline int ability_count(uint32_t a) { int n = 0; for (; a; a &= a - 1) ++n; return n; }
+
+// Bunker-only boss drops, proposed (not in kMaterials yet: their item looks need Nate's approval too). With the
+// three bunker materials already in (military alloy, circuit core, power cell) that makes seven bunker-only things.
+struct BossMaterial { const char* id; const char* name; const char* unlocks; };
+inline constexpr BossMaterial kBossMaterials[] = {
+    {"apoc_mutagen_gland", "Mutagen Gland", "Antiviral serum (clears infection) and acid rounds, at the Chemistry bench"},
+    {"apoc_composite_plate", "Composite Plate", "Plate-carrier armour and armoured vehicle panels, at the Fab Lab"},
+    {"apoc_servo_actuator", "Servo Actuator", "Powered doors, a powered winch and the auto-loader, at the Fab Lab"},
+    {"apoc_reactor_core", "Reactor Core", "The Compact Reactor: a no-fuel generator for a whole base, at the Fab Lab"},
+};
+inline bool boss_material(const std::string& id) { for (const auto& m : kBossMaterials) if (id == m.id) return true; return false; }
+
+// How each ability would be built, and how sure we are (static reading of 0.1.27 / the 0.2.0 reference; no game here).
+inline const char* boss_ability_route(BossAbility a) {
+    switch (a) {
+        case AbPlating: return "likely: hook server_scene.actor_zombie.damage (AnyCareer hooks it), scale gun hits by plating_absorb";
+        case AbSummon: return "likely: create_zombie_attack / create_zombie_investigate around it (bound; noise spawns use it)";
+        case AbEnrage: return "unproven: swap actor_zombie.m_definition (+536) and m_definition_id to the _enraged twin";
+        case AbCharge: return "likely: attack_jump_force and attack_knockback are read into the hit (proven fields)";
+        case AbAcidSpit: return "likely: the stock acid class has its own acid attack and 6 m flee (class acid)";
+        case AbScream: return "likely: create_zombie_investigate toward it when its AI first targets a player";
+        case AbRegen: return "unproven: write the actor's blood back up on the host tick after 8 s unhit";
+        case AbInfect: return "unproven: add infection on the hit player (needs a character damage hook)";
+    }
+    return "";
+}
+
+// Stats with progress: each bunker already completed adds kBossProgressScale to health and damage.
+inline double boss_progress(int completed) { return 1.0 + kBossProgressScale * std::clamp(completed, 0, kBunkerCount); }
+// A rough "how long it lives and how hard it hits" score, for ordering tests: effective health x damage x pace.
+inline double boss_threat(const BossDef& b) {
+    double eff = b.health + b.plating * 4.0;   // plating soaks ~80% of gun damage: worth about 4x its pool
+    return eff * b.damage * (0.5 + b.run / 4.0) * (1.0 + 0.15 * ability_count(b.abilities));
+}
+
+// Armour plating: gun hits pass 20% through while the pool lasts (the pool takes the rest), melee breaks it faster
+// (50% through, the pool loses 1.5x), explosions ignore it and wreck it (2x). Damage types are e_actor_damage_type
+// (0.2.0 reference): weapon_melee 0, weapon_gun 1, impact 2, weapon_grenade 3, environment_explosion 4, injury 5, acid 6.
+inline double plating_absorb(double& pool, double dmg, int type) {
+    if (pool <= 0 || dmg <= 0) return dmg;
+    double through = 1.0, wear = 0.0;
+    if (type == 1) { through = 0.2; wear = 0.8; }
+    else if (type == 0) { through = 0.5; wear = 1.5; }
+    else if (type == 3 || type == 4) { through = 1.0; wear = 2.0; }
+    else return dmg;
+    double cost = dmg * wear;
+    if (cost <= pool) { pool -= cost; return dmg * through; }
+    double covered = pool / wear;   // the part of the hit the last of the plating still caught
+    pool = 0;
+    return covered * through + (dmg - covered);
+}
+// One-shot triggers as health falls from `before` to `after` (fractions of maximum).
+struct BossTriggers { bool summon = false, enrage = false; };
+inline BossTriggers boss_triggers(const BossDef& b, double before, double after) {
+    BossTriggers t;
+    if ((b.abilities & AbSummon) && b.summon_at > 0 && before > b.summon_at && after <= b.summon_at) t.summon = true;
+    if ((b.abilities & AbEnrage) && b.enrage_at > 0 && before > b.enrage_at && after <= b.enrage_at) t.enrage = true;
+    return t;
+}
+inline int boss_drop_count(const BossDrop& d, uint64_t roll) { return d.max <= d.min ? d.min : d.min + int(roll % uint64_t(d.max - d.min + 1)); }
+
+// Where they go. Bunker layers stream in one at a time (server_scene.dungeon.populate(dungeon, scene, dungeon_id,
+// layer_index), once per layer). The final room is the tile whose definition has the button_destruct entity (one stock
+// definition has it, in the end layer's command centre). Mini A and B take two different random non-final layers;
+// with only one non-final layer they share it (different rooms); with none they go in other rooms of the end layer.
+struct BossPlan { int mini_a_layer = 0, mini_b_layer = 0, final_layer = 0; };
+inline BossPlan boss_plan(uint64_t seed, int layers) {
+    BossPlan p;
+    layers = std::max(1, layers);
+    p.final_layer = layers - 1;
+    int open = layers - 1;   // non-final layers
+    if (open <= 0) { p.mini_a_layer = p.mini_b_layer = p.final_layer; return p; }
+    Rng g(seed ^ 0xB055B055ull);
+    p.mini_a_layer = g.range(0, open - 1);
+    if (open == 1) { p.mini_b_layer = p.mini_a_layer; return p; }
+    int b = g.range(0, open - 2);
+    p.mini_b_layer = b >= p.mini_a_layer ? b + 1 : b;
+    // Mini B is the harder one: keep it the deeper of the two (further from the entrance).
+    if (p.mini_b_layer < p.mini_a_layer) std::swap(p.mini_a_layer, p.mini_b_layer);
+    return p;
+}
+// Picks a room (tile index) among `candidates` rooms of a layer that have creature spawn spots, never `avoid`
+// (the button room, or the other mini's room). Returns -1 when there is none.
+inline int boss_pick_room(uint64_t seed, int candidates, int avoid = -1, int avoid2 = -1) {
+    int ok = 0;
+    for (int i = 0; i < candidates; ++i) if (i != avoid && i != avoid2) ++ok;
+    if (ok == 0) return -1;
+    int k = int(mix(seed ^ 0x5EEDull) % uint64_t(ok));
+    for (int i = 0; i < candidates; ++i) if (i != avoid && i != avoid2 && k-- == 0) return i;
+    return -1;
+}
+
 // ------------------------------------------------------------------ farming
 struct Crop { const char* id; double days; int yield; double water_per_day; };
 inline constexpr Crop kCrops[] = {
