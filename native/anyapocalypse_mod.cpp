@@ -100,6 +100,11 @@ constexpr ptrdiff_t server_loot_level = 5400;
 constexpr ptrdiff_t peer_position = 0x1a18;
 constexpr ptrdiff_t peer_actor = 6648;
 constexpr ptrdiff_t actor_inventory = 1920;
+constexpr ptrdiff_t actor_hotbar = 2168;            // server_scene.actor_character.m_hotbar (APOC_CRAFT)
+constexpr ptrdiff_t peer_data = 6640;               // server_scene.peer.m_peer_data -> server_peer.data
+constexpr ptrdiff_t peer_data_scene_peer = 1736;    // server_peer.data.m_scene_data -> back to the server_scene.peer
+constexpr ptrdiff_t server_scene_ref = 152;         // server.m_scene (ref<server_scene>: its pointer at +8)
+constexpr ptrdiff_t item_ref_element = 24;          // item_world_ref's _m_element ref<item_world> (its pointer at +8)
 constexpr ptrdiff_t item_id = 0, item_name = 16, item_class = 48;
 constexpr ptrdiff_t item_tech_tier = 792, item_spawn_probability = 800, item_category = 816;
 constexpr ptrdiff_t part_id = 0, part_name = 16, part_class = 48, part_category = 440, part_is_building = 433;
@@ -172,6 +177,11 @@ using generate_loot_t = void (*)(uint8_t* tile, uint8_t* scene, const Mat34* at,
 using destroy_prop_t = void (*)(uint8_t* props, const int32_t* id, uint8_t* physics, uint8_t* tiles);
 using prop_damage_t = void (*)(uint8_t* prop, uint8_t* physics, const Vec3* normal, const Vec3* at);
 using load_vegetation_t = void (*)(uint8_t* tile);
+using store_item_t = void (*)(uint8_t* inventory, uint8_t* item_ref, int32_t* out_stored_id, uint8_t* physics, uint8_t* floor_items, uint8_t* hotbar,
+                              const Mat34* drop, const Vec3* velocity);
+using item_ref_ctor_t = void (*)(uint8_t* item_ref);
+using item_ref_reset_t = void (*)(uint8_t* item_ref, const Ref* element);
+using on_pickup_t = void (*)(uint8_t* inventory, uint8_t* server, uint8_t* peer_data, uint8_t* scene, uint8_t* const* item);
 
 AnyModHostV1 host;
 const AnyUiStateV1* ui;
@@ -204,6 +214,11 @@ get_group_t get_group;
 transform_t view_transform, component_transform;
 create_zombie_t create_zombie_investigate;
 create_zombie_plain_t create_zombie;
+store_item_t store_item;                            // APOC_CRAFT: optional, made things go to the floor without them
+item_ref_ctor_t item_ref_ctor;
+on_pickup_t on_pickup;
+uint8_t* g_tick_server = nullptr;                   // the server the running host tick came with (server thread)
+bool g_store_off = false;                           // set when a check at first use fails: drops from then on
 double* g_rate_globals[3]{};                        // infection, cold, hot max seconds
 double g_rate_stock[3]{};
 
@@ -845,38 +860,99 @@ void drop_at(uint8_t* scene, const Vec3& at, const Ref& item) {
     uint8_t* floor_item = nullptr;
     floor_create(&floor_item, scene + off::server_floor_items, scene + off::server_physics, &m, &still, &item);
 }
-// Makes `count` of an item or part and drops them at `at` (stackables in full stacks). Returns how many were made.
-int give(uint8_t* scene, const std::string& id, int count, Vec3 at) {
-    int made = 0;
+// ------------------------------------------------------------------ APOC_CRAFT: straight into a player's inventory
+// Stores a made item in this player's inventory the way a pickup does: server_scene.inventory.try_store_item (merges
+// into stacks it carries, fills an empty wearable slot, then any pocket or pack with room) on an item_world_ref
+// holding it, as the game's own try_give_item does (ctor, reset, try_store_item; the ref comes back empty when
+// stored), then the pickup's follow-up handle_on_item_pickup, which unlocks a found part for building. A part only
+// goes in when that follow-up can run (else it stays on the floor, where picking it up unlocks it). False: not
+// stored (no room, or only part of a stack merged): the caller drops what is left of it. The peer is the one who
+// asked (joiners' characters live on the host too). Proven static (0.2.0 prologues, 0.1.27 callers); unproven in game.
+bool store_carried(uint8_t* scene, uint8_t* peer, const Ref& item, bool part) {
+    if (!store_item || !item_ref_ctor || g_store_off || !peer || !item.ptr) return false;
+    uint8_t* actor = rd<uint8_t*>(peer, off::peer_actor);
+    if (!actor || !anymaker::readable(actor + off::actor_inventory, 248) || !anymaker::readable(actor + off::actor_hotbar, 104)) return false;
+    uint8_t* inventory = actor + off::actor_inventory;
+    uint8_t* hotbar = actor + off::actor_hotbar;
+    // Called through the inventory's own method slot 28, which must be the function found by its code (or another
+    // mod's hook sitting on that slot).
+    void* slot = anymaker::typeinfo_of(inventory).method(28);
+    if (slot != reinterpret_cast<void*>(store_item) && !route::in_other_module(slot)) {
+        g_store_off = true;
+        log(1, "APOC_CRAFT store=off reason=inventory_slot_28_is_not_try_store_item");
+        return false;
+    }
+    auto store = reinterpret_cast<store_item_t>(slot);
+    uint8_t* server = g_tick_server;
+    uint8_t* data = anymaker::readable(peer + off::peer_data, 8) ? rd<uint8_t*>(peer, off::peer_data) : nullptr;
+    bool follow = on_pickup && server && anymaker::readable(server + off::server_scene_ref, 16) && rd<uint8_t*>(server, off::server_scene_ref + 8) == scene &&
+                  data && anymaker::readable(data, off::peer_data_scene_peer + 8) && rd<uint8_t*>(data, off::peer_data_scene_peer) == peer;
+    if (part && !follow) return false;
+    alignas(16) uint8_t ref[64]{};
+    bool stored = false;
+    APOC_TRY {
+        item_ref_ctor(ref);
+        auto reset = reinterpret_cast<item_ref_reset_t>(anymaker::typeinfo_of(ref).method(4));
+        if (!route::executable(reinterpret_cast<void*>(reset))) { g_store_off = true; log(1, "APOC_CRAFT store=off reason=no_reset"); return false; }
+        reset(ref, &item);
+        if (rd<uint8_t*>(ref, off::item_ref_element + 8) != item.ptr) {   // layout check: leave it rather than guess
+            g_store_off = true;
+            log(1, "APOC_CRAFT store=off reason=item_ref_layout");
+            return false;
+        }
+        Vec3 at = peer_pos(peer), still{0, 0, 0};
+        Mat34 m{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {at.x, at.y + 0.5, at.z}};
+        int32_t stored_id = -1;
+        store(inventory, ref, &stored_id, scene + off::server_physics, scene + off::server_floor_items, hotbar, &m, &still);
+        stored = rd<uint8_t*>(ref, off::item_ref_element + 8) == nullptr;
+        if (!stored) ref_dtor(reinterpret_cast<Ref*>(ref + off::item_ref_element));   // the item_world_ref's dtor: its element ref
+        if (stored && follow) { uint8_t* p = item.ptr; on_pickup(inventory, server, data, scene, &p); }
+    } APOC_EXCEPT { g_store_off = true; log(2, "APOC_CRAFT store=off reason=native_exception"); return false; }
+    static int logs = 12;
+    if (logs-- > 0) log(0, "APOC_CRAFT stored=%d part=%d unlock=%d", stored ? 1 : 0, part ? 1 : 0, stored && follow ? 1 : 0);
+    return stored;
+}
+
+// Makes `count` of an item or part (stackables in full stacks). With a peer each goes into that player's inventory
+// when it has room (store_carried); the rest drops at `at`.
+struct Given { int made = 0, carried = 0, dropped = 0; };
+Given give_to(uint8_t* scene, const std::string& id, int count, Vec3 at, uint8_t* peer) {
+    Given g;
     auto pi = T.part_defs.find(id);
     auto ii = T.item_defs.find(id);
-    for (int guard = 0; made < count && guard < 64; ++guard) {
+    for (int guard = 0; g.made < count && guard < 64; ++guard) {
         Ref item{};
+        int n = 1;
+        bool part = false;
         if (pi != T.part_defs.end() && T.part_item_def) {
             create_item(&item, T.part_item_def, scene);
             if (!item.ptr) break;
-            int32_t n = count - made;
+            n = count - g.made;
             component_set(item.ptr, pi->second, &n);
             // Mark it as found loot (item_world.m_is_loot +128): the host only unlocks a part for building when a
             // loot item is picked up (server_peer.unlocked_item.container.process_item_unlock), so a crafted bench
             // stayed locked (Nate 2026-12-09, Forge). Likely; proven when a crafted bench places.
             if (anymaker::readable(item.ptr + off::item_is_loot, 1)) item.ptr[off::item_is_loot] = 1;
-            made += n;
+            part = true;
         } else if (ii != T.item_defs.end()) {
             create_item(&item, ii->second, scene);
             if (!item.ptr) break;
             if (read_string(ii->second + off::item_class) == "ammo_box") {
                 const L::Material* m = L::material(id);
-                int32_t n = std::min(count - made, m ? m->stack : 50);
+                n = std::min(count - g.made, m ? m->stack : 50);
                 set_count(item.ptr, off::ammo_count, n);
-                made += n;
-            } else ++made;
+            }
         } else { log(1, "APOC_GIVE ok=0 id=%s reason=unknown_definition", id.c_str()); break; }
+        g.made += n;
+        if (peer && store_carried(scene, peer, item, part)) { g.carried += n; ref_dtor(&item); continue; }   // the inventory holds it now
         drop_at(scene, at, item);
+        g.dropped += n;
         at.y += 0.15;
     }
-    return made;
+    return g;
 }
+// Makes `count` of an item or part and drops them at `at`. Returns how many were made.
+int give(uint8_t* scene, const std::string& id, int count, Vec3 at) { return give_to(scene, id, count, at, nullptr).made; }
 Vec3 in_front(uint8_t* peer, double yaw) {
     Vec3 p = peer_pos(peer);
     return {p.x + 0.7 * std::sin(yaw), p.y + 0.6, p.z + 0.7 * std::cos(yaw)};
@@ -1386,7 +1462,7 @@ L::Screen build_screen(uint8_t* scene, uint8_t* peer, int32_t peer_id, bool open
     for (const auto& j : T.jobs) {
         if (j.peer_id != peer_id) continue;
         const L::Recipe& r = T.recipes[size_t(j.recipe)];
-        jobs.rows.push_back({r.name, minutes(std::max(0.0, j.done_at - seconds_now())) + " left (drops at the bench)", "Cancel", L::Act::Cancel, j.id, 0, true, r.output});
+        jobs.rows.push_back({r.name, minutes(std::max(0.0, j.done_at - seconds_now())) + (j.bench_key.empty() ? " left, goes to your inventory" : " left, goes to the bench's output slots"), "Cancel", L::Act::Cancel, j.id, 0, true, r.output});
     }
     if (jobs.rows.empty()) jobs.rows.push_back({"Nothing cooking", "Timed crafts show here while they run.", "", L::Act::None, 0, 0, false, ""});
     s.tabs.push_back(std::move(jobs));
@@ -1649,16 +1725,32 @@ void craft(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) 
     ++mastery;
     T.dirty = true;
     std::string grade = r.quality ? std::string(" (") + L::quality_name(T.pending_quality[r.output].back()) + ")" : "";
+    // Where it goes (Nate): made at a bench, that bench's output slots (from its own menu or the K Workshop, stock
+    // furniture benches too), dropping by the bench only what the slots can't take; made by hand, the crafter's
+    // inventory, dropping at his feet only when it is full.
     if (r.seconds > 0) {
         Vec3 drop = bench ? Vec3{bench->at.x, bench->at.y + 1.0, bench->at.z} : in_front(peer, q.yaw);
-        T.jobs.push_back({T.next_job++, peer_id, q.a, seconds_now() + r.seconds, drop, q.yaw, menu ? menu->key : std::string()});
-        toast(peer_id, "Started " + r.name + grade + ": ready in " + minutes(r.seconds) + (menu ? " (it goes to an output slot)." : "."));
+        T.jobs.push_back({T.next_job++, peer_id, q.a, seconds_now() + r.seconds, drop, q.yaw, bench ? bench->key : std::string()});
+        toast(peer_id, "Started " + r.name + grade + ": ready in " + minutes(r.seconds) +
+                           (bench ? " (it goes to the " + std::string(bench->def->name) + "'s output slots)." : " (it goes to your inventory)."));
+    } else if (bench) {
+        int slotted = L::slots_add(store_of(*bench).out, r.output, r.count);
+        int dropped = slotted < r.count ? give(scene, r.output, r.count - slotted, Vec3{bench->at.x, bench->at.y + 1.0, bench->at.z}) : 0;
+        std::string where = std::string(bench->def->name) + "'s output slots";
+        if (!slotted) toast(peer_id, "Made " + std::to_string(dropped) + " " + r.name + grade + ": the " + where + " are full, dropped by the bench.");
+        else toast(peer_id, "Made " + std::to_string(slotted + dropped) + " " + r.name + grade + ": in the " + where +
+                                (dropped ? " (full: " + std::to_string(dropped) + " dropped by the bench)." : "."));
+        log(0, "APOC_CRAFT bench=%s slotted=%d dropped=%d", bench->key.c_str(), slotted, dropped);
     } else {
-        int made = give(scene, r.output, r.count, in_front(peer, q.yaw));
-        toast(peer_id, "Made " + std::to_string(made) + " " + r.name + grade + ".");
+        Given g = give_to(scene, r.output, r.count, in_front(peer, q.yaw), peer);
+        if (!g.dropped) toast(peer_id, "Made " + std::to_string(g.made) + " " + r.name + grade + ": in your inventory.");
+        else if (!g.carried) toast(peer_id, "Made " + std::to_string(g.made) + " " + r.name + grade + ": inventory full, dropped at your feet.");
+        else toast(peer_id, "Made " + std::to_string(g.made) + " " + r.name + grade + ": " + std::to_string(g.carried) + " in your inventory, " +
+                                std::to_string(g.dropped) + " dropped at your feet (inventory full).");
+        log(0, "APOC_CRAFT hand carried=%d dropped=%d", g.carried, g.dropped);
     }
-    log(0, "APOC_CRAFT peer=%d recipe=%s count=%d timed=%d mastery=%d menu=%d slot_takes=%d", peer_id, r.id.c_str(), r.count, r.seconds > 0 ? 1 : 0, mastery, menu ? 1 : 0,
-        int(from_slots.size()));
+    log(0, "APOC_CRAFT peer=%d recipe=%s count=%d timed=%d mastery=%d menu=%d bench=%d slot_takes=%d", peer_id, r.id.c_str(), r.count, r.seconds > 0 ? 1 : 0, mastery,
+        menu ? 1 : 0, bench ? 1 : 0, int(from_slots.size()));
 }
 
 void study(uint8_t* scene, uint8_t* peer, int32_t peer_id) {
@@ -1739,7 +1831,7 @@ void put_in(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q)
     toast(peer_id, "Put " + std::to_string(n) + " " + name_of(c->def_id) + " in the " + p->def->name + ".");
     log(0, "APOC_BENCH put_in peer=%d bench=%s item=%s count=%d", peer_id, p->key.c_str(), c->def_id.c_str(), n);
 }
-// A slot's contents back to the player (dropped in front of him, as crafted things are).
+// A slot's contents back to the player: into his inventory while it has room, the rest dropped in front of him.
 void take_out(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& q) {
     const Placed* p = panel_part(peer, q);
     if (!p || !L::is_bench(p->def)) return;
@@ -1747,10 +1839,15 @@ void take_out(uint8_t* scene, uint8_t* peer, int32_t peer_id, const L::Request& 
     std::vector<L::Stack>& slots = q.b ? st.out : st.in;
     if (q.a < 0 || q.a >= int(slots.size())) return;
     L::Stack what = slots[size_t(q.a)];
-    int made = give(scene, what.id, what.count, in_front(peer, q.yaw));
+    Given g = give_to(scene, what.id, what.count, in_front(peer, q.yaw), peer);
+    int made = g.made;
     L::slots_take(slots, q.a, made);
     T.dirty = true;
-    toast(peer_id, made > 0 ? "Took " + std::to_string(made) + " " + name_of(what.id) + "." : name_of(what.id) + " can't be made in this build (it stays in the slot).");
+    std::string took = "Took " + std::to_string(made) + " " + name_of(what.id);
+    if (made <= 0) toast(peer_id, name_of(what.id) + " can't be made in this build (it stays in the slot).");
+    else if (!g.dropped) toast(peer_id, took + ": in your inventory.");
+    else if (!g.carried) toast(peer_id, took + ": inventory full, dropped at your feet.");
+    else toast(peer_id, took + ": " + std::to_string(g.carried) + " in your inventory, " + std::to_string(g.dropped) + " dropped at your feet (inventory full).");
     log(made > 0 ? 0 : 1, "APOC_BENCH take_out peer=%d bench=%s slot=%s%d item=%s count=%d/%d", peer_id, p->key.c_str(), q.b ? "out" : "in", q.a, what.id.c_str(), made, what.count);
 }
 
@@ -1885,10 +1982,21 @@ void finish_jobs(uint8_t* scene) {
         const Placed* bench = nullptr;
         for (const auto& p : T.placed) if (p.key == j.bench_key) bench = &p;
         if (bench) { slotted = L::slots_add(store_of(*bench).out, r.output, r.count); T.dirty = true; }
-        int made = slotted < r.count ? give(scene, r.output, r.count - slotted, j.at) : 0;
-        if (slotted) toast(j.peer_id, r.name + " is ready in the " + bench->def->name + "'s output slot" + (made ? " (the rest dropped by it)." : "."));
-        else toast(j.peer_id, r.name + " is ready (" + std::to_string(made) + ").");
-        if (!j.bench_key.empty()) log(0, "APOC_BENCH job_done bench=%s found=%d slotted=%d dropped=%d", j.bench_key.c_str(), bench ? 1 : 0, slotted, made);
+        if (!j.bench_key.empty()) {   // made at a bench: its output slots, the overflow by it (or where it stood, if it's gone)
+            int made = slotted < r.count ? give(scene, r.output, r.count - slotted, j.at) : 0;
+            if (!bench) toast(j.peer_id, r.name + " is ready: its bench is gone, dropped where it stood.");
+            else if (!slotted) toast(j.peer_id, r.name + " is ready: the " + bench->def->name + "'s output slots are full, dropped by the bench.");
+            else toast(j.peer_id, r.name + " is ready in the " + bench->def->name + "'s output slots" + (made ? " (full: the rest dropped by the bench)." : "."));
+            log(0, "APOC_BENCH job_done bench=%s found=%d slotted=%d dropped=%d", j.bench_key.c_str(), bench ? 1 : 0, slotted, made);
+        } else {                      // made by hand: the crafter's inventory, the rest at his feet
+            uint8_t* peer = peer_of(scene, j.peer_id);
+            Vec3 at = peer ? in_front(peer, j.yaw) : j.at;
+            Given g = give_to(scene, r.output, r.count, at, peer);
+            if (!g.dropped) toast(j.peer_id, r.name + " is ready: in your inventory.");
+            else if (!g.carried) toast(j.peer_id, r.name + " is ready: inventory full, dropped at your feet.");
+            else toast(j.peer_id, r.name + " is ready: " + std::to_string(g.carried) + " in your inventory, " + std::to_string(g.dropped) + " dropped at your feet.");
+            log(0, "APOC_CRAFT job_done hand carried=%d dropped=%d", g.carried, g.dropped);
+        }
         T.jobs.erase(T.jobs.begin() + ptrdiff_t(i));
     }
 }
@@ -2351,7 +2459,7 @@ void hk_tick(uint8_t* scene, uint8_t* server) {
         APOC_TRY { if (T.loaded && T.dirty) save_world(); load_world(scene); } APOC_EXCEPT { log(2, "APOC_TICK ok=0 reason=native_exception_loading"); }
     }
     reinterpret_cast<tick_t>(h_tick.original)(scene, server);
-    if (scene && g_ready && !g_stop && survival_mode()) { g_last_tick = GetTickCount64(); run_host_tick(scene); }
+    if (scene && g_ready && !g_stop && survival_mode()) { g_last_tick = GetTickCount64(); g_tick_server = server; run_host_tick(scene); }
 }
 
 // ================================================================== the Workshop screen (render and input threads)
@@ -3124,6 +3232,16 @@ void install() {
             create_zombie_investigate = (create_zombie_t)f(bind::create_zombie_investigate);
             create_zombie = (create_zombie_plain_t)f(bind::create_zombie);
             log(create_zombie_investigate || create_zombie ? 0 : 1, "APOC_HOOK noise_zombies=%d", create_zombie_investigate || create_zombie ? 1 : 0);
+        }
+        {   // APOC_CRAFT: hand-made and taken-out things straight into the player's inventory (else they drop, as before)
+            auto st = (store_item_t)f(bind::inventory_try_store_item);
+            auto rc = (item_ref_ctor_t)f(bind::item_world_ref_ctor);
+            auto pu = (on_pickup_t)f(bind::handle_on_item_pickup);
+            // The item_world_ref ctor has no unique code of its own: check the one its caller's cell reached.
+            bool rc_ok = rc && route::code_is((void*)rc, "48 83 ec 38 48 89 4c 24 20 48 8d 01 48 8b 15 25 00 00 00 48 89 4c 24 28 48 89 c1 ff 12 48 8b 05 1c 00 00 00 48 8b 4c 24 28 48 89 01 48 83 c4 38 c3");
+            bool ok = st && rc_ok;
+            if (ok) { store_item = st; item_ref_ctor = rc; on_pickup = pu; }
+            log(ok ? 0 : 1, "APOC_HOOK store_item=%d (store=%d ref=%d/%d pickup=%d)", ok ? 1 : 0, !!st, !!rc, rc_ok ? 1 : 0, !!pu);
         }
         {
             void** c = route::cell(bind::dungeon_generate_loot);
