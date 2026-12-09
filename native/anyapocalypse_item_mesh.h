@@ -669,9 +669,45 @@ inline int picked(const std::string& id) {
     for (const char* b : b_ids) if (id == b) return 1;
     return 0;
 }
+// How a look sits in the game's frame. Stock item meshes run along z and lie flat: melee blades and heads are in the
+// x-z plane (thin in y), guns point their muzzle along +z with the grip down (-y). Our designs are drawn along x in
+// profile, so tools and guns are turned into that frame and lined up with the template's own mesh (its bounds, read
+// at start-up), so the template's hand poses grip ours (Nate 2026-12-09: pickaxe and sledge rotated, all held wrong).
+enum class Fit { None, HeadFirst, HandleFirst, Gun, Centre };   // Centre: materials, centred like the stock ammo boxes
+inline void fit_to_stock(MeshBuilder& mb, Fit f, const double slo[3], const double shi[3]) {
+    if (f == Fit::None || mb.verts.empty()) return;
+    if (f == Fit::Centre) {
+        double ylo = 1e9, yhi = -1e9;
+        for (const auto& q : mb.verts) { ylo = std::min(ylo, double(q.pos[1])); yhi = std::max(yhi, double(q.pos[1])); }
+        double mid = (ylo + yhi) / 2 - (slo[1] + shi[1]) / 2;
+        for (auto& q : mb.verts) q.pos[1] = float(q.pos[1] - mid);
+        return;
+    }
+    for (auto& q : mb.verts) {
+        float* a[2] = {q.pos, q.normal};
+        for (float* p : a) {
+            float x = p[0], y = p[1], z = p[2];
+            if (f == Fit::Gun) { p[0] = -z; p[1] = y; p[2] = x; }   // muzzle +x -> +z (a rotation)
+            else { p[0] = -y; p[1] = z; p[2] = -x; }                // head +x -> -z, profile into x-z
+        }
+    }
+    double lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+    for (const auto& q : mb.verts) for (int j = 0; j < 3; ++j) { lo[j] = std::min(lo[j], double(q.pos[j])); hi[j] = std::max(hi[j], double(q.pos[j])); }
+    double scale = 1, dz = 0, dy = 0;
+    if (f == Fit::Gun) {   // same length as the stock gun, rear and top lined up
+        if (hi[2] - lo[2] > 1e-6 && shi[2] - slo[2] > 1e-6) scale = (shi[2] - slo[2]) / (hi[2] - lo[2]);
+        if (scale < 0.7 || scale > 1.3) scale = 1;   // the stock mesh is only part of the gun (a break-action barrel is a moving part)
+        dz = slo[2] - lo[2] * scale; dy = shi[1] - hi[1] * scale;
+    } else if (f == Fit::HeadFirst) dz = slo[2] - lo[2];   // axe-like: heads line up, hands on the handle
+    else dz = shi[2] - hi[2];                                 // one-hand: handle ends line up (the hand is there)
+    for (auto& q : mb.verts) { q.pos[0] = float(q.pos[0] * scale); q.pos[1] = float(q.pos[1] * scale + dy); q.pos[2] = float(q.pos[2] * scale + dz); }
+}
+
 // The shipped look: the picked design, plus its bounds (for the item's floor physics box).
-inline bool build_picked(MeshBuilder& mb, const std::string& id, double lo[3], double hi[3]) {
+inline bool build_picked(MeshBuilder& mb, const std::string& id, double lo[3], double hi[3], Fit fit = Fit::None,
+                         const double* stock_lo = nullptr, const double* stock_hi = nullptr) {
     if (!build(mb, id, picked(id))) return false;
+    if (fit != Fit::None && stock_lo && stock_hi) fit_to_stock(mb, fit, stock_lo, stock_hi);
     for (int j = 0; j < 3; ++j) { lo[j] = 1e9; hi[j] = -1e9; }
     for (const auto& q : mb.verts) for (int j = 0; j < 3; ++j) { lo[j] = std::min(lo[j], double(q.pos[j])); hi[j] = std::max(hi[j], double(q.pos[j])); }
     return true;

@@ -27,6 +27,7 @@
 #include "anyapocalypse_logic.h"
 #include "anylaser_mesh.h"
 #include "anyapocalypse_item_mesh.h"
+#include "anyapocalypse_bench_mesh.h"
 #include "steam_messages.h"
 #include "route_cell.h"
 #include "vehicle_reads.h"
@@ -269,31 +270,58 @@ bool write_items(const std::filesystem::path& game) {
         if (!bytes.empty() && write_text(game / L"rom" / L"meshes" / L"components" / L"apoc_hidden.mesh", std::string(bytes.begin(), bytes.end())))
             hidden = "meshes/components/apoc_hidden.mesh";
     }
-    auto dress = [&](const std::string& id, std::string& e) {
+    // The template's own mesh bounds (its mesh_file, read from the game folder), to line tools and guns up with it.
+    auto stock_bounds = [&](const std::string& e, double lo[3], double hi[3]) {
+        assetjson::Value v;
+        try { v = assetjson::Parser(e).parse(); } catch (const std::exception&) { return false; }
+        std::string path = v.get("mesh_file").text;
+        if (path.empty()) return false;
+        std::string b = read_text(game / L"rom" / wide(path));
+        if (b.size() < 200) return false;
+        uint32_t nl = 0; std::memcpy(&nl, b.data() + 12, 4);
+        size_t vb = 16 + size_t(nl) + 32 + 56 + 48;
+        if (vb + 4 > b.size()) return false;
+        uint32_t bytes = 0; std::memcpy(&bytes, b.data() + vb, 4);
+        size_t n = bytes / 36;
+        if (!n || vb + 4 + n * 36 > b.size()) return false;
+        for (int j = 0; j < 3; ++j) { lo[j] = 1e9; hi[j] = -1e9; }
+        for (size_t i = 0; i < n; ++i) {
+            float p[3]; std::memcpy(p, b.data() + vb + 4 + i * 36, 12);
+            for (int j = 0; j < 3; ++j) { lo[j] = std::min(lo[j], double(p[j])); hi[j] = std::max(hi[j], double(p[j])); }
+        }
+        return hi[2] > lo[2];
+    };
+    auto dress = [&](const std::string& id, std::string& e, anyapocalypse::looks::Fit fit = anyapocalypse::looks::Fit::None) {
         if (e.empty() || hidden.empty()) return;
         anylaser::MeshBuilder mb;
-        double lo[3], hi[3];
-        if (!anyapocalypse::looks::build_picked(mb, id, lo, hi)) return;
+        double lo[3], hi[3], slo[3], shi[3];
+        bool have_stock = fit != anyapocalypse::looks::Fit::None && stock_bounds(e, slo, shi);
+        if (fit != anyapocalypse::looks::Fit::None && !have_stock) log(1, "APOC_LOOKS id=%s template mesh unreadable, look not turned", id.c_str());
+        if (!anyapocalypse::looks::build_picked(mb, id, lo, hi, have_stock ? fit : anyapocalypse::looks::Fit::None, slo, shi)) return;
+        if (have_stock) {
+            for (int j = 0; j < 3; ++j) { lo[j] = 1e9; hi[j] = -1e9; }
+            for (const auto& q : mb.verts) for (int j = 0; j < 3; ++j) { lo[j] = std::min(lo[j], double(q.pos[j])); hi[j] = std::max(hi[j], double(q.pos[j])); }
+        }
         std::string name = id + "_look";
         std::vector<uint8_t> bytes = anylaser::encode_mesh(stock_mesh, mb, name.c_str());
         if (bytes.empty() || !write_text(game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh"), std::string(bytes.begin(), bytes.end()))) return;
         std::string dressed = L::with_look(e, "meshes/components/" + name + ".mesh", hidden, lo, hi);
         if (!dressed.empty()) { e = dressed; ++looks; }
     };
-    for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); dress(m.id, e); if (!e.empty()) { entries.push_back(e); ++materials; } }
+    for (const auto& m : L::kMaterials) { std::string e = L::material_entry(ammo, m); dress(m.id, e, anyapocalypse::looks::Fit::Centre); if (!e.empty()) { entries.push_back(e); ++materials; } }
     for (const auto& t : L::kTools) {
         // The table's class first, then any stock melee class (0.1.1: "melee" doesn't exist, so the Pry Bar and Pipe
         // Club were never made).
         std::string tmpl = stock_entry_of_class(root, text, t.template_class);
         for (const char* other : {"melee_machete", "melee_knife", "melee_axe"}) if (tmpl.empty()) tmpl = stock_entry_of_class(root, text, other);
         std::string e = tmpl.empty() ? std::string() : L::tool_entry(tmpl, t);
-        dress(t.id, e);
+        dress(t.id, e, std::string(t.template_class) == "melee_axe" && tmpl.find("\"melee_axe\"") != std::string::npos ? anyapocalypse::looks::Fit::HeadFirst : anyapocalypse::looks::Fit::HandleFirst);
         if (!e.empty()) { entries.push_back(e); ++tools; } else log(1, "APOC_ITEMS tool=%s skipped (no stock %s)", t.id, t.template_class);
     }
     for (const auto& g : L::kGuns) {
         std::string tmpl = stock_entry_of_class(root, text, g.template_class);
         std::string e = tmpl.empty() ? std::string() : L::gun_entry(tmpl, g);
-        dress(g.id, e);
+        dress(g.id, e, anyapocalypse::looks::Fit::Gun);
         if (!e.empty()) { entries.push_back(e); ++guns; } else log(1, "APOC_ITEMS gun=%s skipped (no stock %s)", g.id, g.template_class);
     }
     std::string out = "{\n  \"definitions\": [\n";
@@ -313,6 +341,13 @@ std::string write_part_mesh(const std::filesystem::path& game, const L::PartDef&
     const double c = L::cell_metres();
     double lo[3], hi[3];
     for (int i = 0; i < 3; ++i) { lo[i] = -c / 2; hi[i] = (std::max(1, p.cells[i]) - 0.5) * c; }
+    if (anyapocalypse::looks::build_bench_picked(b, p.id, p.cells, c)) {   // its own model (benches, generators, utility)
+        std::string name = std::string(p.id) + "_look";
+        std::vector<uint8_t> mesh = anylaser::encode_mesh(stock, b, name.c_str());
+        std::filesystem::path file = game / L"rom" / L"meshes" / L"components" / wide(name + ".mesh");
+        if (!mesh.empty() && write_text(file, std::string(mesh.begin(), mesh.end()))) return "meshes/components/" + name + ".mesh";
+        b = anylaser::MeshBuilder();
+    }
     b.box(lo, hi, p.colour);
     uint8_t dark[3] = {uint8_t(p.colour[0] / 2), uint8_t(p.colour[1] / 2), uint8_t(p.colour[2] / 2)};
     double band_lo[3] = {lo[0] - 0.004, lo[1] + (hi[1] - lo[1]) * 0.8, lo[2] - 0.004};
