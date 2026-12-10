@@ -9,9 +9,12 @@ imports. Windows GDI+ paints the map/item browser; AnyAPI composites those canva
 through Direct3D 12, Direct3D 11-on-12 and Direct2D. These are libraries, not separate apps.
 
 Friends do not need Visual Studio, Python or CMake to play with the runtime ZIP.
-The DLLs import Microsoft's x64 Visual C++ runtime (MSVCP140/VCRUNTIME140/VCRUNTIME140_1)
-and Windows graphics libraries. If those runtime DLLs are missing, install Microsoft's
-current x64 Visual C++ Redistributable. No compiler is required on their machine.
+Every DLL links the Visual C++ runtime statically (`/MT`, set once in
+`native/CMakeLists.txt`), so players do not need the Visual C++ Redistributable, and an
+older `MSVCP140.dll` on their PC cannot break a DLL built with a newer toolset. The DLLs
+only import Windows system and graphics libraries, all present on Windows 10 (64-bit) and
+Windows 11. The same build runs on both; there is no separate Windows 10 build.
+Check with `dumpbin /dependents`: no `MSVCP140`, `VCRUNTIME140` or `api-ms-win-crt-*` line.
 
 Source layout: `native/` holds implementations and tests, `sdk/include/` holds
 public headers, and `docs/` holds API contracts and mod guides. The local road cache

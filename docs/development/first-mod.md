@@ -19,6 +19,7 @@ extern "C" __declspec(dllexport) bool AnyAPI_ModInit(
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(ExampleMod LANGUAGES CXX)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # no VC++ Redistributable needed (Windows 10 and 11)
 add_library(ExampleMod SHARED mod.cpp)
 target_compile_features(ExampleMod PRIVATE cxx_std_20)
 target_include_directories(ExampleMod PRIVATE "PATH_TO_ANYAPI/sdk/include")
