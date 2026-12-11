@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(ModeBadge LANGUAGES CXX)
+# Static C++ runtime so players on Windows 10 and 11 need no Visual C++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "AnyAPI mods must be built for Windows x64")
 endif()

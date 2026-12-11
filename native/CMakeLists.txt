@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(AnyAPI LANGUAGES CXX RC)
+# Static MSVC runtime (/MT): every DLL carries its own C++ runtime, so players never need the
+# Visual C++ Redistributable and an old MSVCP140.dll (common on Windows 10 PCs) can't crash a
+# DLL built with a newer toolset. Mods only exchange C structs and function pointers with AnyAPI,
+# so separate runtime heaps per DLL are safe. One build runs on Windows 10 and Windows 11.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../sdk/include")
 set(CMAKE_CXX_STANDARD 20)
 add_library(dinput8 SHARED dinput8_proxy.cpp)
