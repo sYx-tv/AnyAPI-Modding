@@ -21,12 +21,12 @@ static unsigned char actor[2048]{},scene[512]{},client[256]{},item1[64]{},item2[
 static int32_t ids[3]{111,222,0};static unsigned select_calls;static bool verified=true;
 static std::map<uintptr_t,std::string> strings;
 static bool p34_copy_string(uintptr_t object,char* out,size_t capacity){auto it=strings.find(object);if(it==strings.end()||it->second.size()>=capacity)return false;strcpy_s(out,capacity,it->second.c_str());return true;}
-static void inv(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x5c8;}
-static void bar(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x658;}
-static void count(int32_t* out,void* self){assert(self==actor+0x658);*out=3;}
-static void item(int32_t* out,void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x658);assert(*inventory==uintptr_t(actor)+0x5c8);assert(*index>=-1&&*index<3);*out=*index==-1?-1:ids[*index];}
-static void fake_select(void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x658&&*inventory==uintptr_t(actor)+0x5c8);++select_calls;memcpy(actor+0x658+0x58,index,4);}
-static void lookup(uintptr_t* out,void* inventory,const int32_t* id){assert(inventory==actor+0x5c8);*out=*id==111?uintptr_t(item1):*id==222?uintptr_t(item2):*id==300?uintptr_t(item3):*id==333?uintptr_t(item4):*id==500?uintptr_t(item5):0;}
+static void inv(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x5e0;}
+static void bar(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x670;}
+static void count(int32_t* out,void* self){assert(self==actor+0x670);*out=3;}
+static void item(int32_t* out,void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x670);assert(*inventory==uintptr_t(actor)+0x5e0);assert(*index>=-1&&*index<3);*out=*index==-1?-1:ids[*index];}
+static void fake_select(void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x670&&*inventory==uintptr_t(actor)+0x5e0);++select_calls;memcpy(actor+0x670+0x58,index,4);}
+static void lookup(uintptr_t* out,void* inventory,const int32_t* id){assert(inventory==actor+0x5e0);*out=*id==111?uintptr_t(item1):*id==222?uintptr_t(item2):*id==300?uintptr_t(item3):*id==333?uintptr_t(item4):*id==500?uintptr_t(item5):0;}
 static void property(uintptr_t* out,void* self){*out=uintptr_t(self)+8;}
 static bool p34_virtual(uintptr_t,uintptr_t slot,uintptr_t& fn){switch(slot){case 0:fn=uintptr_t(inv);break;case 8:fn=uintptr_t(bar);break;case 16:fn=uintptr_t(count);break;case 24:fn=uintptr_t(item);break;case 32:fn=uintptr_t(fake_select);break;case 40:fn=uintptr_t(property);break;default:return false;}return true;}
 template<size_t N>static bool p34_body(uintptr_t,const unsigned char(&)[N]){return verified;}
@@ -35,12 +35,12 @@ template<size_t N>static bool p34_body(uintptr_t,const unsigned char(&)[N]){retu
 static uintptr_t carried[5]{};static unsigned ctor_calls,dtor_calls,assign_calls;static int32_t assigned_slot=-1,assigned_id=-1;static int32_t sources[5]{2,2,2,2,3};
 static void ctor(equipment_runtime::PointerVector* v){++ctor_calls;*v={};v->stride=8;}
 static void dtor(equipment_runtime::PointerVector* v){++dtor_calls;assert(v->stride==8);}
-static void enumerate(void* inv,const uintptr_t* filter,equipment_runtime::PointerVector* v){assert(inv==actor+0x5c8&&!*filter);v->data=uintptr_t(carried);v->count=v->capacity=5;}
-static void source(int32_t* out,void* inv,const int32_t* id){assert(inv==actor+0x5c8);*out=*id==222?2:*id==300?2:0;}
+static void enumerate(void* inv,const uintptr_t* filter,equipment_runtime::PointerVector* v){assert(inv==actor+0x5e0&&!*filter);v->data=uintptr_t(carried);v->count=v->capacity=5;}
+static void source(int32_t* out,void* inv,const int32_t* id){assert(inv==actor+0x5e0);*out=*id==222?2:*id==300?2:0;}
 static void assign(void* peer,const int32_t* slot,const equipment_runtime::InventoryId* id,const bool* activate){assert(peer==client+0x90&&!*activate);assert(id->type==2&&id->actor==10&&id->floor==-1&&id->vehicle==-1&&id->component==-1);++assign_calls;assigned_slot=*slot;assigned_id=id->item;}
 static void setup(unsigned char* item,unsigned char* def,int32_t id,const char* key,const char* name,const char* cls){uintptr_t p=uintptr_t(def);memcpy(item+0x28,&p,8);memcpy(item+16,&id,4);strings[p]=key;strings[p+16]=name;strings[p+48]=cls;}
 static void resolver_test(){using namespace equipment_runtime;using namespace equipment_tools_contract;
- static unsigned char parent[56064]{},gun[1200]{},owner[600]{},passive[600]{};
+ static unsigned char parent[ASSIGN_PARENT_OFFSET+64]{},gun[1200]{},owner[600]{},passive[600]{};
  uintptr_t owner_cell=uintptr_t(owner),ctor_cell=uintptr_t(ctor),dtor_cell=uintptr_t(dtor),event_cell=uintptr_t(assign),prop=40;
  auto put=[](unsigned char* b,size_t offset,uintptr_t p){memcpy(b+offset,&p,8);};
  put(parent,ASSIGN_PARENT_OFFSET,uintptr_t(&owner_cell));put(gun,VECTOR_OWNER_END+8,uintptr_t(&ctor_cell));put(gun,VECTOR_OWNER_END+80,uintptr_t(&dtor_cell));put(gun,VECTOR_OWNER_END+72,prop);put(owner,ASSIGN_OWNER_END+16,uintptr_t(&event_cell));

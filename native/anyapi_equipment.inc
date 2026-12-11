@@ -25,7 +25,7 @@ static bool capture_inner(void* actor,void* scene,uint64_t now,void* client=null
  ((Pointer)fn)(&inventory,actor);
  if(!p34_virtual(uintptr_t(actor),bar_slot,fn)||!p34_body(fn,BAR))return false;
  ((Pointer)fn)(&bar,actor);
- if(inventory!=uintptr_t(actor)+0x5c8||bar!=uintptr_t(actor)+0x658||!p34_virtual(bar,count_slot,count_fn)||!p34_body(count_fn,COUNT)||!p34_virtual(bar,item_slot,item_fn)||!p34_body(item_fn,ITEM)||!p34_virtual(bar,select_slot,select_fn)||!p34_body(select_fn,SELECT))return false;
+ if(inventory!=uintptr_t(actor)+INV_FIELD||bar!=uintptr_t(actor)+BAR_FIELD||!p34_virtual(bar,count_slot,count_fn)||!p34_body(count_fn,COUNT)||!p34_virtual(bar,item_slot,item_fn)||!p34_body(item_fn,ITEM)||!p34_virtual(bar,select_slot,select_fn)||!p34_body(select_fn,SELECT))return false;
  int32_t count{};((Count)count_fn)(&count,(void*)bar);if(count<0||count>32)return false;
  AnyEquipmentSnapshotV1 snapshot;snapshot.context=context;snapshot.sampled_tick=now;
  if(!safe_read_memory(bar+0x58,&snapshot.selected_slot,4))return false;

@@ -107,38 +107,38 @@ namespace {
 constexpr const char* kModId = "anycareer";
 using vehicle_reads::rd;
 
-// Layouts from the 0.1.25 reference (metadata), unchanged in 0.1.27.
+// Layouts from the 0.1.25 reference (metadata), unchanged in 0.1.27; re-checked for 0.3.1 (fields marked 0.3.1 moved).
 namespace off {
 // server_scene
 constexpr ptrdiff_t server_world_seed = 72 + 24;    // m_world_seed (property_s32), its value
 constexpr ptrdiff_t server_peers = 0xa8;            // m_peers (server_scene.peer.container)
 constexpr ptrdiff_t server_floor_items = 280;       // m_floor_items (server_scene.item_floor_container)
 constexpr ptrdiff_t server_physics = 2656;          // m_physics (physics.scene)
-constexpr ptrdiff_t server_inventory_defs = 4032;   // m_inventory_definitions; its m_definitions vector is at +0
-constexpr ptrdiff_t server_component_defs = 0x1068 + 8;  // m_component_definitions.m_definitions (as AnyLoot reads it)
-constexpr ptrdiff_t server_loot_level = 5400;       // m_loot_level (s32)
+constexpr ptrdiff_t server_inventory_defs = 4248;   // m_inventory_definitions; its m_definitions vector is at +0 (0.3.1: was 4032)
+constexpr ptrdiff_t server_component_defs = 0x1140 + 8;  // m_component_definitions.m_definitions (as AnyLoot reads it; 0.3.1: was 0x1068)
+constexpr ptrdiff_t server_loot_level = 5616;       // m_loot_level (s32) (0.3.1: was 5400)
 // server_scene.peer
-constexpr ptrdiff_t peer_position = 0x1a18;         // position (vec3), as AnyHelpers' admin uses it
+constexpr ptrdiff_t peer_position = 0x1a38;         // m_world_transform position (vec3), as AnyHelpers' admin uses it (0.3.1: was 0x1a18)
 // client (render side)
-constexpr ptrdiff_t client_scene = 0xfb0;           // client.m_scene (embedded), as AnyMap reads it
+constexpr ptrdiff_t client_scene = 0xfd0;           // client.m_scene (embedded), as AnyMap reads it (0.3.1: was 0xfb0)
 constexpr ptrdiff_t scene_free_move = 0x276;        // client_scene.m_is_free_move (bool): the game's creative-mode fly (free move)
 constexpr ptrdiff_t scene_free_move_transform = 0x280;  // m_free_move_transform (mat34): where free move flies from
 constexpr ptrdiff_t scene_authority_actor = 0x188;  // m_actors.m_authority_actor (ptr<client_scene.actor>)
 constexpr ptrdiff_t client_actor_transform = 392;   // client_scene.actor.m_transform (mat34)
 constexpr ptrdiff_t client_actor_id = 8;            // client_scene.actor.m_id (s32)
-constexpr ptrdiff_t peer_data = 0x19f0;            // server_peer.data (as AnyHelpers' admin teleport uses it)
-constexpr ptrdiff_t peer_actor_id = 6512 + 24;      // m_authority_actor_id (property_s32), its value: the id damage sources carry
-constexpr ptrdiff_t peer_actor = 6648;              // m_authority_actor (ptr<server_scene.actor>)
+constexpr ptrdiff_t peer_data = 0x1a10;            // m_peer_data (ptr<server_peer.data>), as AnyHelpers' admin teleport uses it (0.3.1: was 0x19f0)
+constexpr ptrdiff_t peer_actor_id = 6544 + 24;      // m_authority_actor_id (property_s32), its value: the id damage sources carry (0.3.1: was 6512)
+constexpr ptrdiff_t peer_actor = 6680;              // m_authority_actor (ptr<server_scene.actor>) (0.3.1: was 6648)
 // server_scene.actor_character
-constexpr ptrdiff_t actor_inventory = 1920;         // m_inventory (server_scene.inventory, 248 bytes, embedded)
+constexpr ptrdiff_t actor_inventory = 1952;         // m_inventory (server_scene.inventory, 248 bytes, embedded) (0.3.1: was 1920)
 // inventory_definition
 constexpr ptrdiff_t item_id = 0, item_name = 16, item_class = 48;
 constexpr ptrdiff_t item_tech_tier = 792, item_spawn_probability = 800, item_loot_group = 808, item_category = 816;
-// vehicle_component_definition
-constexpr ptrdiff_t part_id = 0, part_name = 16, part_class = 48, part_category = 440;
-constexpr ptrdiff_t part_is_building = 433;         // m_is_building_component (bool)
-constexpr ptrdiff_t part_default_stack = 580;       // m_inventory_default_stack_size (s32; dungeon loot spawns this many)
-constexpr ptrdiff_t part_tech_tier = 728, part_spawn_probability = 736, part_loot_group = 744;
+// vehicle_component_definition (0.3.1 added a 16-byte string, json "name_short", before m_class: m_class and every later field moved +16)
+constexpr ptrdiff_t part_id = 0, part_name = 16, part_class = 64, part_category = 456;
+constexpr ptrdiff_t part_is_building = 449;         // m_is_building_component (bool)
+constexpr ptrdiff_t part_default_stack = 596;       // m_inventory_default_stack_size (s32; dungeon loot spawns this many)
+constexpr ptrdiff_t part_tech_tier = 744, part_spawn_probability = 752, part_loot_group = 760;
 // server_scene.item_world
 constexpr ptrdiff_t item_world_id = 64 + 24;        // m_item_id (property_s32), its value
 constexpr ptrdiff_t item_world_definition = 144;    // ptr<const inventory_definition>
@@ -158,7 +158,7 @@ constexpr ptrdiff_t server_actor_position = 336 + 72;  // server_scene.actor.m_t
 constexpr int kPropertySetSlot = 5;                 // property_type_simple<T>.set in the property's method table
                                                     // (the slot AnyHelpers' property_type_simple<bool>.set binding uses)
 constexpr int32_t kStoreSystem = 1;                 // file.e_store.system (static inference; GpsPart uses it)
-constexpr uint32_t kRefDtorRva = 0x4e1b0;           // N:() $ref_dtor (uptr) [metadata]
+constexpr uint32_t kRefDtorRva = 0x4e4c0;           // N:() $ref_dtor (uptr) [metadata] (0.3.1: was 0x4e1b0)
 constexpr int32_t kGiveAmount = 250;
 // The test keys F2-F6: off (Nate: remove the dev stuff when it's done); test builds pass -DANYCAREER_DEV_KEYS=1.
 #ifndef ANYCAREER_DEV_KEYS

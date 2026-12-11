@@ -16,6 +16,8 @@ static void p28_sample(AnymakerVehicleComponentSide side,P28Reason reason,const 
     // Publish after copying: worker never touches live native object memory or a partial sample.
     InterlockedExchange64(&g_p28_sample_ready[slot],1);
 }
+// vehicle_component_definition.m_class (string). 0.3.1: 0x40 (0.2.0: 0x30); vehicle_grid.add_component reads the same field.
+static constexpr uintptr_t P273_DEFINITION_CLASS_OFFSET=0x40;
 static bool p273_read_component_class(uintptr_t component,AnymakerVehicleComponentSide side,char out[ANYMAKER_COMPONENT_CLASS_SNAPSHOT_MAX],uintptr_t* definition_out=nullptr){
     out[0]=0;if(definition_out)*definition_out=0;size_t i=p273_side_index(side);InterlockedIncrement64(&g_p273_definition_attempts[i]);
     uintptr_t definition=0;GeoString16 name{};P28Context context{};context.component=component;
@@ -23,7 +25,7 @@ static bool p273_read_component_class(uintptr_t component,AnymakerVehicleCompone
     if(!component)return fail(P28_COMPONENT_NULL);
     if(!safe_read_memory(component+(side==ANY_COMPONENT_SIDE_SERVER?0x138:0xB0),&definition,8))return fail(P28_POINTER_READ);
     if(!definition)return fail(P28_DEFINITION_NULL);
-    if(!safe_read_memory(definition+0x30,&name,sizeof(name)))return fail(P28_HEADER_READ);
+    if(!safe_read_memory(definition+P273_DEFINITION_CLASS_OFFSET,&name,sizeof(name)))return fail(P28_HEADER_READ);
     if(name.length>name.capacity || name.capacity>1024u*1024u || name.length>=ANYMAKER_COMPONENT_CLASS_SNAPSHOT_MAX)return fail(P28_HEADER_INVALID);
     context.definition=definition;if(definition_out)*definition_out=definition;
     if(!name.length){p28_sample(side,P28_EMPTY,context,name);return true;}

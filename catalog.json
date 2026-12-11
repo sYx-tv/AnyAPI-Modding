@@ -100,6 +100,12 @@
           "SteamBuild": 26328453,
           "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
           "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+        },
+        {
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
@@ -194,6 +200,12 @@
           "SteamBuild": 26328453,
           "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
           "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+        },
+        {
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ],
       "Sha256": "8cc9f8d2642ded76e71ce704700673219ba3efd798b384e4024164d20c5e3fa8",
@@ -245,6 +257,12 @@
           "SteamBuild": 26328453,
           "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
           "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+        },
+        {
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ],
       "Sha256": "e10ec56dcbc9158a1318cdbed2ce8856cdc593287088344ce3cda2ed462fff3b",

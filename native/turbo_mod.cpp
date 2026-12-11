@@ -76,7 +76,7 @@ constexpr ptrdiff_t component_colors = 136;          // m_colors (array<replicat
 constexpr ptrdiff_t property_modified = 16;          // replication.master.property.m_is_modified (bool)
 constexpr ptrdiff_t property_s32_value = 24;         // property_type_simple<s32>._m_value
 constexpr ptrdiff_t definition_id = 0;               // vehicle_component_definition.m_id (string)
-constexpr ptrdiff_t definition_mesh_static = 224;     // vehicle_component_definition.m_mesh_static (mesh_composite)
+constexpr ptrdiff_t definition_mesh_static = 240;     // vehicle_component_definition.m_mesh_static (mesh_composite; 224 until 0.2.0)
 constexpr ptrdiff_t pump_factor_speed = 480;         // gas_pump_centrifugal.m_factor_speed (replicated, drives the client's sound)
 constexpr ptrdiff_t pump_content_0 = 528;            // m_content_0: compressor inlet
 constexpr ptrdiff_t pump_content_1 = 584;            // m_content_1: compressor outlet
@@ -1524,7 +1524,7 @@ units_t g_units_flow, g_units_frequency, g_units_pressure, g_units_temperature, 
 to_pascals_t g_to_pascals;
 self_fn_t g_string_dtor;
 constexpr int kAddTooltipEntrySlot = 68;             // server_scene.peer.inspection_data.vehicle method table
-enum : int32_t { kLocCondition = 205, kLocTemperature = 214, kLocSpeed = 199, kLocFlow = 209, kLocPressure = 217, kLocBoost = 236, kLocStiffness = 354, kLocSoundEffect = 327 };   // e_localization_string
+enum : int32_t { kLocCondition = 205, kLocTemperature = 214, kLocSpeed = 199, kLocFlow = 209, kLocPressure = 217, kLocBoost = 236, kLocStiffness = 360, kLocSoundEffect = 333 };   // e_localization_string (0.3.1: property_* +6, were 354/327)
 enum : int32_t { kIconCondition = 6, kIconFlow = 16, kIconPressure = 30, kIconSpeed = 33, kIconTemperature = 37 };         // inspection_util.e_tooltip_icon
 enum : int32_t { kColorDefault = 0, kColorMissing = 1 };   // inspection_util.e_tooltip_color (missing: the stock "no air filter" row)
 
@@ -1825,12 +1825,12 @@ void hk_add_definitions(void* container, const void* file) {
 // Each turbo and blow-off valve streams its own synthesized sound (turbo_sound.h) into a positional voice effect,
 // the way the game plays voice chat, in place of the stock impeller hum. Main thread only.
 namespace audio {
-constexpr uint32_t play_voice_rva = 0x13f310;       // (effect_3d) application.audio.play_voice (s32 group, vec3, vec3, f64)
-constexpr uint32_t append_rva = 0x13fa90;           // effect_3d.append_audio_data (takes the buffer's memory)
-constexpr uint32_t set_position_velocity_rva = 0x13fa70;
-constexpr uint32_t stop_rva = 0x13fa40;
-constexpr uint32_t reset_rva = 0x13f980;            // effect_3d.reset (releases the handle; the same entry as its dtor)
-constexpr uint32_t buffer_reset_rva = 0x41b40;      // binary.buffer.reset (allocates with the game's allocator)
+constexpr uint32_t play_voice_rva = 0x13f4b0;       // (effect_3d) application.audio.play_voice (s32 group, vec3, vec3, f64)
+constexpr uint32_t append_rva = 0x13fc30;           // effect_3d.append_audio_data (takes the buffer's memory)
+constexpr uint32_t set_position_velocity_rva = 0x13fc10;
+constexpr uint32_t stop_rva = 0x13fbe0;
+constexpr uint32_t reset_rva = 0x13fb20;            // effect_3d.reset (releases the handle; the same entry as its dtor)
+constexpr uint32_t buffer_reset_rva = 0x41e50;      // binary.buffer.reset (allocates with the game's allocator)
 constexpr int32_t kGroupVehicle = 4;                // e_audio_group.vehicle: follows the vehicle volume slider
 constexpr double kRange = 80.0;                     // metres
 constexpr double kLead = 0.08;                      // seconds of sound queued ahead

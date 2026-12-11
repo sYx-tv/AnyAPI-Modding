@@ -47,6 +47,7 @@ constexpr int kPresetCount = 3;
 constexpr ULONGLONG kPendingLifetimeMs = 180000;   // a Start game click must reach world generation within this
 
 // Field offsets (0.1.27 reference layouts, unchanged since 0.1.24, metadata; server_scene tick verified from server.tick's increment).
+// Re-checked for 0.3.1 against the code of server_scene.tick, client_scene.tick and the time_of_day functions.
 namespace off {
 constexpr ptrdiff_t scene_tick = 0x40;                     // s32, +1 per server tick (reference label: m_version)
 constexpr ptrdiff_t scene_seed = 0x48 + 0x18;              // m_world_seed: master property_s32, _m_value
@@ -54,6 +55,8 @@ constexpr ptrdiff_t scene_gamemode = 0x88 + 0x18;          // m_gamemode: master
 constexpr ptrdiff_t scene_time_of_day = 0xb10;             // server_scene.time_of_day
 constexpr ptrdiff_t tod_is_override = 0x18;                // master property_bool
 constexpr ptrdiff_t tod_override_value = 0x38;             // master property_f64
+constexpr ptrdiff_t tod_sandbox_factor = 0xa0 + 0x18;      // 0.3.1: Sandbox's cycle factor, master property_f64 _m_value (per world;
+                                                           // get_cycle_factor reads it where 0.2.0 read g_sandbox_cycle_factor)
 constexpr ptrdiff_t server_max_players = 928;              // server.m_settings._m_max_player_count (s32)
 constexpr ptrdiff_t client_tod = 8552;                     // client_scene.m_time_of_day
 constexpr ptrdiff_t client_tod_is_override = 8 + 8;        // slave property_bool _m_value
@@ -355,9 +358,12 @@ void drive_time(uint8_t* scene, const Config& c, uint32_t map) {
     if (!fn_prop_bool_set || !fn_prop_f64_set || !g_s32[gDayTicks].p) return;
     int32_t tick = rd<int32_t>(scene, off::scene_tick);
     double sandbox = g_f64[gSandboxFactor].p ? *g_f64[gSandboxFactor].p : 0.0;
+    uint8_t* tod = scene + off::scene_time_of_day;
+    // 0.3.1 keeps Sandbox's time per world (starts from the global, saved with the world): use the world's own value.
+    double own = rd<double>(tod, off::tod_sandbox_factor);
+    if (std::isfinite(own) && own >= 0 && own <= 1) sandbox = own;
     int32_t start = g_s32[gStartOffset].p ? *g_s32[gStartOffset].p : 0;
     double value = encode(day_factor(c, tick, *g_s32[gDayTicks].p, start, sandbox), pack(int(c[kWeather]), c[kPrecipitation]), map);
-    uint8_t* tod = scene + off::scene_time_of_day;
     bool on = true;
     fn_prop_bool_set(tod + off::tod_is_override, &on);
     fn_prop_f64_set(tod + off::tod_override_value, &value);

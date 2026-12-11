@@ -54,12 +54,12 @@ int main(){
     std::array<unsigned char,0xa0> client{};
     const char name[]="Fixture \xE2\x98\x83",id[]="76561198000000000";
     for(size_t i=0;i<65;++i){
-        put(actors[i].data(),0,(uintptr_t)klass.data());put(actors[i].data(),0x8e8,std::acos(-1.)/2);
+        put(actors[i].data(),0,(uintptr_t)klass.data());put(actors[i].data(),0x900,std::acos(-1.)/2);
         put(actors[i].data(),8,int32_t(i));double pos[3]={81000.+i,15.,52000.+i};
         memcpy(actors[i].data()+0x1d0,pos,sizeof(pos));double basis[9]={1,0,0,0,1,0,0,0,1};memcpy(actors[i].data()+0x188,basis,sizeof(basis));
         refs[i][1]=(uintptr_t)actors[i].data();put(peers[i].data(),8,int32_t(i));put(peers[i].data(),0x48,int32_t(i));
         put(scene_peers[i].data(),8,(uintptr_t)property_class.data());put(scene_peers[i].data(),16,int32_t(i));
-        put(scene_peers[i].data(),0xbb0,(uintptr_t)property_class.data());put(scene_peers[i].data(),0xbb8,int32_t(i));
+        put(scene_peers[i].data(),P34_PEER_AUTHORITY_ACTOR_ID,(uintptr_t)property_class.data());put(scene_peers[i].data(),P34_PEER_AUTHORITY_ACTOR_ID+8,int32_t(i));
         put(peers[i].data(),0x10,GeoString16{(uintptr_t)name,sizeof(name)-1,sizeof(name)-1});
         put(peers[i].data(),0x20,GeoString16{(uintptr_t)id,sizeof(id)-1,sizeof(id)-1});
     }
@@ -76,10 +76,10 @@ int main(){
      double moved=.6;m[0]=std::cos(body_yaw+moved);m[2]=-std::sin(body_yaw+moved);m[6]=std::sin(body_yaw+moved);m[8]=std::cos(body_yaw+moved);
      double transferred{};assert(player_heading::world_yaw(m,look-moved,transferred,g_p34_math));assert(std::abs(std::remainder(transferred-heading,2*pi))<1e-10);
     }
-    double rotated[9]={0,0,-1,0,1,0,1,0,0};memcpy(actors[0].data()+0x188,rotated,sizeof(rotated));put(actors[0].data(),0x8e8,0.);
+    double rotated[9]={0,0,-1,0,1,0,1,0,0};memcpy(actors[0].data()+0x188,rotated,sizeof(rotated));put(actors[0].data(),0x900,0.);
     sample={};assert(p34_native_sample(client.data(),scene.data(),&sample));assert(!(sample.players[0].valid_fields&PLAYER_FACING));
-    put(actors[0].data(),0x8e8,-pi*.5);sample={};assert(p34_native_sample(client.data(),scene.data(),&sample));assert(!(sample.players[0].valid_fields&PLAYER_FACING));
-    double identity[9]={1,0,0,0,1,0,0,0,1};memcpy(actors[0].data()+0x188,identity,sizeof(identity));put(actors[0].data(),0x8e8,pi*.5);
+    put(actors[0].data(),0x900,-pi*.5);sample={};assert(p34_native_sample(client.data(),scene.data(),&sample));assert(!(sample.players[0].valid_fields&PLAYER_FACING));
+    double identity[9]={1,0,0,0,1,0,0,0,1};memcpy(actors[0].data()+0x188,identity,sizeof(identity));put(actors[0].data(),0x900,pi*.5);
     double bad[12]{};assert(!player_heading::world_yaw(bad,0.,heading,g_p34_math));bad[0]=std::numeric_limits<double>::quiet_NaN();assert(!player_heading::world_yaw(bad,0.,heading,g_p34_math));
     // The producer delegates layout to native math: both conventions give the same world direction.
     player_heading::NativeMath row_math{row_rotation,row_transform};double row_body[9];double body_angle=pi*.5;row_rotation(row_body,&body_angle);
@@ -99,7 +99,7 @@ int main(){
     assert(sample.count==64&&sample.players[10].actor_id==10&&(sample.players[10].valid_fields&PLAYER_POSITION));
     uintptr_t physics_fn=(uintptr_t)&live_transform,physics_cell=(uintptr_t)&physics_fn,physics_table=(uintptr_t)&physics_cell;
     std::array<unsigned char,0x88> physics_class{};put(physics_class.data(),0x80,physics_table);
-    put(actors[0].data(),0x818,(uintptr_t)physics_class.data());actors[0][0x1e8]=1;fns[1]=(uintptr_t)body+1536;
+    put(actors[0].data(),0x830,(uintptr_t)physics_class.data());actors[0][0x1e8]=1;fns[1]=(uintptr_t)body+1536;
     peer_count=1;actor_count=1;sample={};assert(p34_native_sample(client.data(),scene.data(),&sample));
     assert(sample.players[0].position[0]==81234&&sample.players[0].position[2]==52789);fns[1]=(uintptr_t)body+512;
     peer_count=1;actor_count=0;sample={};assert(p34_native_sample(client.data(),scene.data(),&sample));
