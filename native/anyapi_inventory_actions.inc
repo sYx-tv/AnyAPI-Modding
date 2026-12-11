@@ -2,6 +2,9 @@
 #include "anyapi_inventory_patterns.h"
 #include <deque>
 namespace inventory_actions {
+// vehicle_component_definition (0.3.1 parse_json; 0.3.1 added name_short at +0x20): description +0x30, class +0x40,
+// mesh_static +0xf0, category +0x1c8, m_assigned_id +0x2a0 (0.2.0: +0x20, +0x30, +0xe0, +0x1b8, +0x290). inventory_definition did not move.
+constexpr uintptr_t COMPONENT_DESCRIPTION=0x30,COMPONENT_CLASS=0x40,COMPONENT_MESH_STATIC=0xf0,COMPONENT_CATEGORY=0x1c8,COMPONENT_ASSIGNED_ID=0x2a0;
 using LookupFn=void(*)(uintptr_t*,void*,const GeoString16*);
 using GiveFn=void(*)(void*,const int32_t*,const int32_t*,const int32_t*,const GeoString16*);
 static LookupFn lookup,component_lookup;static GiveFn give;static std::atomic<bool> ready{},faulted{};
@@ -16,7 +19,7 @@ static uint64_t add(const char* id){return add_mask(id,UINT32_MAX);}
 static uint32_t state(uint64_t ticket){std::lock_guard lock(mutex);for(auto& r:requests)if(r.ticket==ticket)return r.state;return ANY_ITEM_REQUEST_UNKNOWN;}
 // Game-native calls stay in a POD-only SEH leaf on the existing player tick thread.
 static uint32_t dispatch(void* client,void* scene,const char* id,bool building){__try{uintptr_t definition{};bool component_item=!strncmp(id,"component:",10);int32_t component=-1,color=0;
- if(component_item){uintptr_t part{};auto part_name=make_const_geostring(id+10);component_lookup(&part,(void*)((uintptr_t)scene+0x15d8),&part_name);if(!part||!safe_read_memory(part+0x290,&component,4)||component<0)return ANY_ITEM_REQUEST_FAILED;auto wrapper=make_const_geostring(building?"vehicle_editor_add_building_component":"vehicle_editor_add_component");lookup(&definition,(void*)((uintptr_t)scene+0x1530),&wrapper);
+ if(component_item){uintptr_t part{};auto part_name=make_const_geostring(id+10);component_lookup(&part,(void*)((uintptr_t)scene+0x15d8),&part_name);if(!part||!safe_read_memory(part+COMPONENT_ASSIGNED_ID,&component,4)||component<0)return ANY_ITEM_REQUEST_FAILED;auto wrapper=make_const_geostring(building?"vehicle_editor_add_building_component":"vehicle_editor_add_component");lookup(&definition,(void*)((uintptr_t)scene+0x1530),&wrapper);
  }else{auto name=make_const_geostring(id);lookup(&definition,(void*)((uintptr_t)scene+0x1530),&name);}int32_t numeric_id=-1;if(!definition||!safe_read_memory(definition+0x408,&numeric_id,4)||numeric_id<0)return ANY_ITEM_REQUEST_FAILED;
  auto filter=make_const_geostring("");give((void*)((uintptr_t)client+0x90),&numeric_id,&component,&color,&filter);return ANY_ITEM_REQUEST_SENT;
  }__except(EXCEPTION_EXECUTE_HANDLER){faulted=true;log_line(ANY_LOG_ERROR,"framework","INVENTORY_ACTION disabled_after_native_exception=1");return ANY_ITEM_REQUEST_FAILED;}}
@@ -25,7 +28,7 @@ static uint32_t dispatch(void* client,void* scene,const char* id,bool building){
 // list into the catalog so the item browser can find it. Client scene +0x1530 is the inventory definition
 // container (definitions vector at +0x0), +0x15d8 the vehicle component container (vector at +0x8); both
 // hold vector<ref<definition>> whose objects start with id, name, description and class strings. A component's
-// mesh_static path (+0xe0) goes into its JSON so the item browser can draw its picture like a stock part's.
+// mesh_static path goes into its JSON so the item browser can draw its picture like a stock part's.
 struct LiveVector {uintptr_t buffer;int32_t offset,count,capacity,size;uintptr_t ctor,dtor;};
 static bool live_objects(uintptr_t address,std::vector<uintptr_t>& out){LiveVector v{};if(!safe_read_memory(address,&v,sizeof(v))||(v.size!=16&&v.size!=8)||v.count<0||v.count>10000||v.capacity<v.count||v.capacity>65536||v.offset<0||v.offset>=std::max(1,v.capacity)||(!v.buffer&&v.count))return false;
  for(int i=0;i<v.count;++i){uintptr_t object{};if(!safe_read_memory(v.buffer+uintptr_t((v.offset+i)%v.capacity)*v.size+(v.size==16?8:0),&object,8))return false;if(object)out.push_back(object);}return true;}
@@ -36,9 +39,9 @@ static void merge_live(uintptr_t scene,uint64_t now){static uintptr_t last_scene
  for(int pass=0;pass<2;++pass){bool component=pass==1;std::vector<uintptr_t> objects;if(!live_objects(scene+(component?0x15d8+0x8:0x1530),objects))continue;
   for(auto object:objects){itemcatalog::Entry entry;auto& m=entry.metadata;char raw[118]{};if(!p34_copy_string(object,raw,sizeof(raw))||!raw[0]||!strncmp(raw,"vehicle_editor_",15))continue;
    std::string id=component?std::string("component:")+raw:std::string(raw);if(catalog_runtime::contains(id.c_str()))continue;strcpy_s(m.id,id.c_str());
-   if(!p34_copy_string(object+0x10,m.name,sizeof(m.name))||!m.name[0])strcpy_s(m.name,raw);p34_copy_string(object+0x20,m.description,sizeof(m.description));p34_copy_string(object+0x30,m.item_class,sizeof(m.item_class));p34_copy_string(object+(component?0x1b8:0x330),m.category,sizeof(m.category));
+   if(!p34_copy_string(object+0x10,m.name,sizeof(m.name))||!m.name[0])strcpy_s(m.name,raw);p34_copy_string(object+(component?COMPONENT_DESCRIPTION:0x20),m.description,sizeof(m.description));p34_copy_string(object+(component?COMPONENT_CLASS:0x30),m.item_class,sizeof(m.item_class));p34_copy_string(object+(component?COMPONENT_CATEGORY:0x330),m.category,sizeof(m.category));
    std::string json="{\"id\": "+live_json_text(raw)+", \"name\": "+live_json_text(m.name)+", \"description\": "+live_json_text(m.description)+", \"class\": "+live_json_text(m.item_class)+", \"category\": "+live_json_text(m.category);
-   if(component){m.valid_fields|=ANY_ITEM_VEHICLE_COMPONENT;char mesh[260]{};if(p34_copy_string(object+0xe0,mesh,sizeof(mesh))&&mesh[0])json+=", \"mesh_static\": {\"mesh_path\": "+live_json_text(mesh)+"}";}else{int32_t tier{};if(safe_read_memory(object+0x318,&tier,4)&&tier>=0&&tier<=100){m.tech_tier=tier;m.valid_fields|=ANY_ITEM_TECH_TIER;json+=", \"tech_tier\": "+std::to_string(tier);}char mesh[260]{};if(p34_copy_string(object+0x40,mesh,sizeof(mesh))&&mesh[0])json+=", \"mesh_file\": "+live_json_text(mesh);}
+   if(component){m.valid_fields|=ANY_ITEM_VEHICLE_COMPONENT;char mesh[260]{};if(p34_copy_string(object+COMPONENT_MESH_STATIC,mesh,sizeof(mesh))&&mesh[0])json+=", \"mesh_static\": {\"mesh_path\": "+live_json_text(mesh)+"}";}else{int32_t tier{};if(safe_read_memory(object+0x318,&tier,4)&&tier>=0&&tier<=100){m.tech_tier=tier;m.valid_fields|=ANY_ITEM_TECH_TIER;json+=", \"tech_tier\": "+std::to_string(tier);}char mesh[260]{};if(p34_copy_string(object+0x40,mesh,sizeof(mesh))&&mesh[0])json+=", \"mesh_file\": "+live_json_text(mesh);}
    entry.json=json+", \"source\": \"loaded_world\"}";found.push_back(std::move(entry));if(found.size()>=2000)break;}}
  std::string ids;for(auto& f:found)if(ids.size()<1500)ids+=std::string(ids.empty()?"":",")+f.metadata.id;
  if(auto added=catalog_runtime::append(found))log_line(ANY_LOG_INFO,"framework",("ITEM_CATALOG live_added="+std::to_string(added)+" source=loaded_world ids="+ids).c_str());}
