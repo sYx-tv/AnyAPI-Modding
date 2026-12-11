@@ -5,21 +5,21 @@
     {
       "Id": "anyapi",
       "Name": "AnyAPI",
-      "Version": "0.42.1",
-      "Revision": 49,
+      "Version": "0.43.0",
+      "Revision": 50,
       "MinimumApi": 0,
-      "Description": "Native mod framework for Anymaker 0.2.0; faster scene reads, the game's own clock and weather for sky and lights, crash-safe graphics passes, and new scene services (lighting 4, effects 3, controls 4, antialiasing 3, timing 2, GPU info 2) for graphics mods.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyAPI-0.42.1.zip",
-      "Sha256": "84c344d490af348379c90f0a2c176d6c07c0d3ff17309de091ab678ed90f32ce",
+      "Description": "Native mod framework for Anymaker 0.3.1; faster scene reads, the game's own clock and weather for sky and lights, crash-safe graphics passes, and new scene services (lighting 4, effects 3, controls 4, antialiasing 3, timing 2, GPU info 2) for graphics mods.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyAPI-0.43.0.zip",
+      "Sha256": "3e159e57d1f6668727307f153242ebfe71d1f8ed8bb715eb142f3b8c9e53d39d",
       "FileHashes": {
-        "dinput8.dll": "d28dec60a87cfdad9211457c1bf989234bdf6abd3ba28f9ee0715b11c0fd2ca8"
+        "dinput8.dll": "1804f6c8b5628f158c16339ff494d3c5d7a214c0d99df135312d656d7426031d"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     }
@@ -28,21 +28,21 @@
     {
       "Id": "anyhelpers",
       "Name": "AnyHelpers",
-      "Version": "1.1.3",
-      "Revision": 33,
-      "MinimumApi": 49,
-      "Description": "Building and editing helpers in one mod: Mod Controls and Mod Settings, Duplicate tool favorites and a host ADMIN tab, AnyMirror's mirrored building, AnyBalance's centre of mass, and MCCode's Code view for microcontrollers. Each piece can be switched off in Mod Settings. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyHelpers-1.1.3.zip",
-      "Sha256": "39710d1030aba56283d181f3a3ff1e7447c5da1a0bbeacd02dd9fb0f2a297bc5",
+      "Version": "1.1.4",
+      "Revision": 34,
+      "MinimumApi": 50,
+      "Description": "Building and editing helpers in one mod: Mod Controls and Mod Settings, Duplicate tool favorites and a host ADMIN tab, AnyMirror's mirrored building, AnyBalance's centre of mass, and MCCode's Code view for microcontrollers. Each piece can be switched off in Mod Settings. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyHelpers-1.1.4.zip",
+      "Sha256": "716d7b9ce34b0e370f0ddc51bf312100f8e03352278d2542d7df11b3af30a50f",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyHelpers.dll": "79d28f738bb9e1f324d4bc74aeece04add7e871326d547101e66f34f1261adc7"
+        "AnyAPI and Modding/mods/AnyHelpers.dll": "6d65b5476dad692cabe23364a92f74c7eeabc51c736b45a67d47bf96763119d5"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ],
       "Replaces": {
@@ -112,42 +112,42 @@
     {
       "Id": "anymap",
       "Name": "AnyMap",
-      "Version": "1.0.4",
-      "Revision": 35,
-      "MinimumApi": 49,
-      "Description": "World map and minimap with route placement and zoom; shows vehicles, zombies and creatures with a map key. Ready to carry more map pieces as one mod. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyMap-1.0.4.zip",
-      "Sha256": "d5714494aac7d7dfeafcecbd7092d55a99907d395065b740f30675d969853c58",
+      "Version": "1.0.5",
+      "Revision": 36,
+      "MinimumApi": 50,
+      "Description": "World map and minimap with route placement and zoom; shows vehicles, zombies and creatures with a map key. Ready to carry more map pieces as one mod. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyMap-1.0.5.zip",
+      "Sha256": "9f59b1ac839ab2a63ce2cd24fb0ad17987c3fe821585a7dbb218e50258428c3a",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyMap.dll": "32453812c70a9a9262e90451e174fa4e60cbb78cc135654a19940daac52e731d"
+        "AnyAPI and Modding/mods/AnyMap.dll": "bee929e5ab00632a5435c98961f2a1e44b3518fab8a09499ec1618c3d7bf4022"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anygraphics",
       "Name": "AnyGraphics",
-      "Version": "1.1.2",
-      "Revision": 40,
-      "MinimumApi": 49,
-      "Description": "Graphics overhaul with ocean reflections, smoother local lights, defaults picked for your GPU and presets from Off to Cinematic plus Soft & warm and Custom, grouped in Show/Hide sub-menus: TAA, tone mapping and colour looks, light colour, shading, shadows, sky and wind in trees, depth of field, motion blur and photo mode, plus ThirdPerson's F5 third-person camera. Each piece can be switched off in Mod Settings. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyGraphics-1.1.2.zip",
-      "Sha256": "9c78a434ee39383b4417485d4629e904f1f0ea11f29758f8d3eb8b8d286d452e",
+      "Version": "1.1.3",
+      "Revision": 41,
+      "MinimumApi": 50,
+      "Description": "Graphics overhaul with ocean reflections, smoother local lights, defaults picked for your GPU and presets from Off to Cinematic plus Soft & warm and Custom, grouped in Show/Hide sub-menus: TAA, tone mapping and colour looks, light colour, shading, shadows, sky and wind in trees, depth of field, motion blur and photo mode, plus ThirdPerson's F5 third-person camera. Each piece can be switched off in Mod Settings. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyGraphics-1.1.3.zip",
+      "Sha256": "7fe119f5b225cf44c6c9abb042d6d10d11286867b8305a4c8c8e76b779a36df1",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyGraphics.dll": "a9c5dc416e76181f3a0390ae1764ec951ce29db4c934d641c6911c63ad7d9994"
+        "AnyAPI and Modding/mods/AnyGraphics.dll": "c7ebb66160b73ee9bf4d619557c4dffe8559b41e9a792912f18345cf8e7154b0"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ],
       "Replaces": {
@@ -271,147 +271,147 @@
     {
       "Id": "anycombat",
       "Name": "AnyCombat",
-      "Version": "0.1.3",
-      "Revision": 4,
-      "MinimumApi": 49,
-      "Description": "Hit markers and floating damage numbers for the hits you deal, red on a kill. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyCombat-0.1.3.zip",
-      "Sha256": "2a7db5e3121df8861c67f9181a0f93667b3e74c1691d1da8cf0aa5201def48fb",
+      "Version": "0.1.4",
+      "Revision": 5,
+      "MinimumApi": 50,
+      "Description": "Hit markers and floating damage numbers for the hits you deal, red on a kill. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyCombat-0.1.4.zip",
+      "Sha256": "09c1294adef51e933a0a433f1fc05ef842f7885bf43d746191a40d59bdba4c61",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyCombat.dll": "1c0d2c57ad044e7a959bdeb4a733f8242ccc651c05ac6ce8ee5008a79b43a71e"
+        "AnyAPI and Modding/mods/AnyCombat.dll": "1583f030099bf3c31400140a4214fa9df5a6857f2e548d2012e7d6ec678414f9"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anyperformance",
       "Name": "AnyPerformance",
-      "Version": "1.0.0",
-      "Revision": 5,
-      "MinimumApi": 49,
-      "Description": "Smoother play, solo and co-op. Keeps the world from slowing down and rushing to catch up, spreads out heavy town loading, fills wreck loot far faster, updates distant parked vehicles and interaction prompts less often for more FPS, lets the host ride out short hitches without freezing everyone, and logs what causes stutters. Every option is in Settings > AnyPerformance. Standalone mod. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08/AnyPerformance-1.0.0.zip",
-      "Sha256": "9f80dfae42409f28fa3d1d9a0e29fb35dd1d6c69b3fc22f0222e2f0f2715dd2e",
+      "Version": "1.0.1",
+      "Revision": 6,
+      "MinimumApi": 50,
+      "Description": "Smoother play, solo and co-op. Keeps the world from slowing down and rushing to catch up, spreads out heavy town loading, fills wreck loot far faster, updates distant parked vehicles and interaction prompts less often for more FPS, lets the host ride out short hitches without freezing everyone, and logs what causes stutters. Every option is in Settings > AnyPerformance. Standalone mod. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyPerformance-1.0.1.zip",
+      "Sha256": "48a5055ce7f25b76fd2f8bfcc5ed2205c782913167a83d955cbd7acdd7371619",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyPerformance.dll": "eba79ee165e1b1c2e7bd7700b5bd80ff5805a5b61cc395c37b2cfe6ae0599e9d"
+        "AnyAPI and Modding/mods/AnyPerformance.dll": "7945a6c48d36e0a1d887393a1fccafc4dd4b00eb01593afaf03410277f96e8e0"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "customgame",
       "Name": "CustomGame",
-      "Version": "0.1.2",
-      "Revision": 3,
-      "MinimumApi": 49,
-      "Description": "A Custom Game page on the New Game screen: pick Career, Creative or Sandbox, then day speed, start time and tier, up to 20 players, survival drains, enemies, loot, weather and joint strength. Settings are saved with each world. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/CustomGame-0.1.2.zip",
-      "Sha256": "98d75726f7618178abc06191a0e73fac74ecbb02109dbf97f3dcf3e8396f8e5f",
+      "Version": "0.1.4",
+      "Revision": 4,
+      "MinimumApi": 50,
+      "Description": "A Custom Game page on the New Game screen: pick Career, Creative or Sandbox, then day speed, start time and tier, up to 20 players, survival drains, enemies, loot, weather and joint strength. Settings are saved with each world. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/CustomGame-0.1.4.zip",
+      "Sha256": "6e064ce537c1955b48af9fd1ad740abdccbc8a493fad5c3411bccd47aa754219",
       "FileHashes": {
-        "AnyAPI and Modding/mods/CustomGame.dll": "29899768acd1434bd3249e923a48e6b67b94a65fc6fb55d824322b52b932c056"
+        "AnyAPI and Modding/mods/CustomGame.dll": "41185007539836632743d1cdda101f5e5cb63a826dc5a9c93204f99b6ce4259b"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anycareer",
       "Name": "AnyCareer",
-      "Version": "0.0.10",
-      "Revision": 4,
-      "MinimumApi": 49,
-      "Description": "A survival career: earn Cash from delivery and kill jobs and small finds in houses and shops, and trade with nine traders spread over the map (Hayzeco Autoparts, Builder, Junkyard, Grocer, Medic, Marine & Air, Mod Shop, Outfitter, Gunsmith). Survival only; the host runs it, and co-op joiners with AnyCareer trade and take jobs through the host. Trader map pins need AnyMap 1.0.1 or later. Standalone mod, not part of a bundle. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyCareer-0.0.10.zip",
-      "Sha256": "fcacf2d06e81cf273dfb5b460a91df1c048c8426f494493bf6cb8948281c42ad",
+      "Version": "0.0.11",
+      "Revision": 5,
+      "MinimumApi": 50,
+      "Description": "A survival career: earn Cash from delivery and kill jobs and small finds in houses and shops, and trade with nine traders spread over the map (Hayzeco Autoparts, Builder, Junkyard, Grocer, Medic, Marine & Air, Mod Shop, Outfitter, Gunsmith). Survival only; the host runs it, and co-op joiners with AnyCareer trade and take jobs through the host. Trader map pins need AnyMap 1.0.1 or later. Standalone mod, not part of a bundle. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyCareer-0.0.11.zip",
+      "Sha256": "a9065a32dcbf223dfe1e414064504af0ea9a633a1d0f823c3bc19ce4dc8a2ac5",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyCareer.dll": "1fd223e3c181852f0fad7747c957675bdecc8d82efb0bfae0e0fd728fee99bf5"
+        "AnyAPI and Modding/mods/AnyCareer.dll": "2b32d09ba0c2350c77904b90284d693de7ed3bd8fd23af4d8db33468f276bacb"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anylights",
       "Name": "AnyLights",
-      "Version": "0.2.3",
-      "Revision": 3,
-      "MinimumApi": 49,
-      "Description": "One paint tool for every colour: right-click any paint tool for the full palette and Fill, Flood, Brush, Pencil and erase modes, with Ctrl+Z undo. Headlights, beacon, bar and siren lights glow the colour you paint them. Standalone mod, not part of a bundle. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyLights-0.2.3.zip",
-      "Sha256": "73904e87c5f612626a2e5c2305b93fffbd0b85cdc94e0e5c9daac98176968201",
+      "Version": "0.2.4",
+      "Revision": 4,
+      "MinimumApi": 50,
+      "Description": "One paint tool for every colour: right-click any paint tool for the full palette and Fill, Flood, Brush, Pencil and erase modes, with Ctrl+Z undo. Headlights, beacon, bar and siren lights glow the colour you paint them. Standalone mod, not part of a bundle. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyLights-0.2.4.zip",
+      "Sha256": "926d35b5eabc9732b9356d4835b339d52bbf24dfa5879e530b959830998aff45",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyLights.dll": "83fc55045b9aa084e165bd1110c3ba6771152c45830678734c53536a5fc458fa"
+        "AnyAPI and Modding/mods/AnyLights.dll": "93bcc570f1190b5492be34f708d604a5fa5298a54414937266faa8059a266ecb"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anybattery",
       "Name": "AnyBattery",
-      "Version": "0.0.2",
-      "Revision": 2,
-      "MinimumApi": 49,
-      "Description": "A Battery Pack you place and stretch like a fuel tank: 4 kWh at the smallest size, more as you stretch it. It starts empty, so charge it from an alternator or solar panels; the charge is saved with each world. Found in loot after the first bunker. Standalone mod, not part of a bundle. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.42.1/AnyBattery-0.0.2.zip",
-      "Sha256": "9c4dee4fcaf96f81f7b715a39afc4176a6e9fea4b832665e60082dfdb5d7ff01",
+      "Version": "0.0.3",
+      "Revision": 3,
+      "MinimumApi": 50,
+      "Description": "A Battery Pack you place and stretch like a fuel tank: 4 kWh at the smallest size, more as you stretch it. It starts empty, so charge it from an alternator; the charge is saved with each world. Found in loot after the first bunker. Standalone mod, not part of a bundle. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyBattery-0.0.3.zip",
+      "Sha256": "d17aa791743343ac5b3e98cdea1e0ab89a26ab3a260c278605016b7504dc82e9",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyBattery.dll": "caab4006fe5b04b9687d5c5a82592add02aae60ab5df5071bf0bb1336d8ba7eb"
+        "AnyAPI and Modding/mods/AnyBattery.dll": "57529888d501e156a34554cd68058885cf4a5977369ab2c96ab63134bf0a27fc"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anyvehicleoverhaul",
       "Name": "AnyVehicleOverhaul",
-      "Version": "2.1.1",
-      "Revision": 3,
-      "MinimumApi": 49,
-      "Description": "Every vehicle part mod in one: turbochargers and belt-driven superchargers with blow-off valves, wastegate, antilag and launch control, oil ports, air filters, intercoolers, a Dyno sensor and a 1-4 rotor rotary engine (AnyEngineParts); EngineSound's generated engine sounds; the GPS Sensor part; AnyMoto's motorcycle fork, swingarm, seat, handlebars and Lean Assist; AnyCVT's belt CVTs for the small, medium and large engine; and race wheels, drag slicks and drag front runners with more grip. Replaces AnyEngineParts, AnyMoto and AnyCVT; saves, settings and keybinds carry over. Each piece can be switched off in Mod Settings. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08/AnyVehicleOverhaul-2.1.1.zip",
-      "Sha256": "c303d89d396ee3d8ab31e960e137e3a8188bdb48d1fb1ccfbf4ac95d22fb8f23",
+      "Version": "2.1.2",
+      "Revision": 4,
+      "MinimumApi": 50,
+      "Description": "Every vehicle part mod in one: turbochargers and belt-driven superchargers with blow-off valves, wastegate, antilag and launch control, oil ports, air filters, intercoolers, a Dyno sensor and a 1-4 rotor rotary engine (AnyEngineParts); EngineSound's generated engine sounds; the GPS Sensor part; AnyMoto's motorcycle fork, swingarm, seat, handlebars and Lean Assist; AnyCVT's belt CVTs for the small, medium and large engine; and race wheels, drag slicks and drag front runners with more grip. Replaces AnyEngineParts, AnyMoto and AnyCVT; saves, settings and keybinds carry over. Each piece can be switched off in Mod Settings. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyVehicleOverhaul-2.1.2.zip",
+      "Sha256": "4b4599980ea0bab300cff70b7464d2eef5dbc0bf2f6aec8a29661bc0bcebfac1",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyVehicleOverhaul.dll": "dbef5f08904fce2f253011e83ac143fce86e4336d9f24ddd76ab4e36ce6dc094"
+        "AnyAPI and Modding/mods/AnyVehicleOverhaul.dll": "b9107e18a29c06f8eced6bd5e2d848f1fdaaa7a97a233a7e8b4b4243060f9a2e"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ],
       "Replaces": {
@@ -425,42 +425,42 @@
     {
       "Id": "anylaser",
       "Name": "AnyLaser",
-      "Version": "0.1.0",
-      "Revision": 1,
-      "MinimumApi": 49,
-      "Description": "Two new parts for the data port and microcontroller: the Laser Block shoots a beam up to 100 m and outputs hit and distance (input off switches it off), and the Laser Sensor outputs lit, broken and distance when a beam lands on its lens. Players block the beam. Sensor container in Sandbox and Creative, tier 3 loot in Survival. Single player and host; every player needs the mod. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.11.10/AnyLaser-0.1.0.zip",
-      "Sha256": "23d1931648f90b92f610394b5674fd577629068636493a308bbe9cceb6566c6d",
+      "Version": "0.1.1",
+      "Revision": 2,
+      "MinimumApi": 50,
+      "Description": "Two new parts for the data port and microcontroller: the Laser Block shoots a beam up to 100 m and outputs hit and distance (input off switches it off), and the Laser Sensor outputs lit, broken and distance when a beam lands on its lens. Players block the beam. Sensor container in Sandbox and Creative, tier 3 loot in Survival. Single player and host; every player needs the mod. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyLaser-0.1.1.zip",
+      "Sha256": "7ed062dff72b89714775fb5bcdebbdc6796c2315f35eca28eb3fc8e15ffb508f",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyLaser.dll": "79787875cd789f0f2c50a1a2e1cf43a94b2c8b7d778b7667b1009caa62145714"
+        "AnyAPI and Modding/mods/AnyLaser.dll": "b53f7acf4a39c2e400e16e3703591754c59f8044d70a740699855d45eb4a2b0c"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     },
     {
       "Id": "anyaeronautics",
       "Name": "AnyAeronautics",
-      "Version": "1.0.1",
-      "Revision": 2,
-      "MinimumApi": 49,
-      "Description": "Planes for Anymaker: Cone and Fighter thrust nozzles that bolt behind the stock Jet Engine and actually push (thrust follows the fuel it burns, with thrust and spool on a data port), plus the Trailing Link Gear in Small, Medium and Large with steering, brakes, drive, and spring and damping in the Properties tool. Standalone mod. Anymaker 0.2.0 only.",
-      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/mods-2026.12.08.1/AnyAeronautics-1.0.1.zip",
-      "Sha256": "f10654b3e004a7b73d769fa717b160a2576515a39a886898b19f7304e2b6f52d",
+      "Version": "1.0.2",
+      "Revision": 3,
+      "MinimumApi": 50,
+      "Description": "Planes for Anymaker: Cone and Fighter thrust nozzles that bolt behind the stock Jet Engine and actually push (thrust follows the fuel it burns, with thrust and spool on a data port), plus the Trailing Link Gear in Small, Medium and Large with steering, brakes, drive, and spring and damping in the Properties tool. Standalone mod. Anymaker 0.3.1 only.",
+      "Url": "https://github.com/sYx-tv/AnyAPI-Modding/releases/download/v0.43.0/AnyAeronautics-1.0.2.zip",
+      "Sha256": "5b929438fb85260c1ba68dd273cae696e108abffa0749bbea6e8bbbdbdbe938f",
       "FileHashes": {
-        "AnyAPI and Modding/mods/AnyAeronautics.dll": "524da4fcf500dc07f43b18897d2f5fa14ca0822d9b5952f73f9d1083e0e0b724"
+        "AnyAPI and Modding/mods/AnyAeronautics.dll": "c6857138d0f3c3aa41f0586b177272e981eddb68303380fb5aceeb9965987a09"
       },
       "GameBuilds": [
         {
-          "Version": "0.2.0",
-          "SteamBuild": 26328453,
-          "ExeSha256": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-          "GclSha256": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+          "Version": "0.3.1",
+          "SteamBuild": 27292238,
+          "ExeSha256": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+          "GclSha256": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
         }
       ]
     }
