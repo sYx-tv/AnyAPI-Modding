@@ -2433,6 +2433,14 @@ static const unsigned char ST_MERGE_8584[]={0x53,0x55,0x56,0x48,0x81,0xec,0x80,0
 static bool st_verified_merge(uintptr_t fn){return p34_body(fn,ST_MERGE_6472)||p34_body(fn,ST_MERGE_6566)||p34_body(fn,ST_MERGE_8383)||p34_body(fn,ST_MERGE_8461)||p34_body(fn,ST_MERGE_8514)||p34_body(fn,ST_MERGE_8548)||p34_body(fn,ST_MERGE_8584);}
 
 // frontend_ui_inventory.update layout owner; distinct from client_scene settings/give owner.
+// code_end of ST_LAYOUT_OWNER (0.2.0: 54776). Its dependency cells are ST_LAYOUT_OWNER_END+8*index; 0.3.1 inserted cells,
+// so the indices below moved too (0.2.0: 82, 84, 85, 124, 171).
+static constexpr size_t ST_LAYOUT_OWNER_END=55072;
+static constexpr size_t ST_LAYOUT_BEGIN_SCREEN=ST_LAYOUT_OWNER_END+83*8;   // client_ui.begin_screen
+static constexpr size_t ST_LAYOUT_SCREEN_WIDTH=ST_LAYOUT_OWNER_END+85*8;   // client_ui.G_UI_SCREEN_WIDTH_IN_CELLS
+static constexpr size_t ST_LAYOUT_SCREEN_HEIGHT=ST_LAYOUT_OWNER_END+86*8;  // client_ui.G_UI_SCREEN_HEIGHT_IN_CELLS
+static constexpr size_t ST_LAYOUT_COLUMN=ST_LAYOUT_OWNER_END+125*8;        // _update_ui_inspect_column (validated and hooked)
+static constexpr size_t ST_LAYOUT_END_SCREEN=ST_LAYOUT_OWNER_END+173*8;    // client_ui.end_screen (validated and hooked)
 static const unsigned char ST_LAYOUT_OWNER[]={
 0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x81,0xec,0xf8,
 0x23,0x00,0x00,0x48,0x89,0xd0,0x48,0x8b,0x94,0x24,0x60,0x24,0x00,0x00,0x48,0x8b,
