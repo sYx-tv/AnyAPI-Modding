@@ -1,7 +1,8 @@
 #pragma once
 // AnyAeronautics game bindings, generated for Anymaker 0.3.1 / Steam build 27292238 with
 //   python tools/bind.py --reference reference --signature "<signature>" --out <file>.hpp
-// run from sdk/experimental against the 0.2.0 SDK reference, one --signature per binding below. The part-definition
+// run from sdk/experimental against the 0.2.0 SDK reference, one --signature per binding below; re-bound for 0.3.1 by
+// native/tools/rebind_mod_bindings.py. The part-definition
 // and transform bindings are AnyLaser's (anylaser_bindings.h), copied so the mods stay independent.
 // Experimental: regenerate and re-test after any game update.
 #include "anymaker_sdk_runtime.hpp"

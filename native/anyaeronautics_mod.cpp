@@ -18,8 +18,8 @@
 // Single player / host: physics runs on the host, so the push is the host's. Every player needs the mod (the parts
 // are definitions).
 //
-// EXPERIMENTAL. Hooks game functions through the experimental SDK (anyaeronautics_bindings.h): Anymaker 0.2.0 /
-// Steam build 26328453 only. First runs are diagnostic: read anymaker_modding.log.
+// EXPERIMENTAL. Hooks game functions through the experimental SDK (anyaeronautics_bindings.h): Anymaker 0.3.1 /
+// Steam build 27292238 only (re-bound and layouts re-checked for 0.3.1; no offset moved). First runs are diagnostic: read anymaker_modding.log.
 #define NOMINMAX
 #include <windows.h>
 #include "anyapi_services_v1.h"
@@ -59,7 +59,7 @@ double now_seconds() {
 bool can_read(const void* p, size_t n) { return p && anymaker::readable(p, n); }
 template <class T> T rd(const void* p, ptrdiff_t o) { T v; std::memcpy(&v, static_cast<const uint8_t*>(p) + o, sizeof v); return v; }
 
-// Layouts from the 0.2.0 SDK reference (metadata, carried from 0.1.27 where the code was read).
+// Layouts from the 0.2.0 SDK reference (metadata, carried from 0.1.27 where the code was read); every one is unchanged in 0.3.1.
 namespace off {
 constexpr ptrdiff_t component_definition = 312;   // server_scene.vehicle_component.m_definition
 constexpr ptrdiff_t definition_id = 0;            // vehicle_component_definition.m_id (string)

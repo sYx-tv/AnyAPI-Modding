@@ -14,8 +14,8 @@
 //     shock stretches between them, the wheel spins); there is no tyre item for the game to draw.
 // Every hook passes other parts through, so it sits alongside AnyMoto and the AVO wheels on the same functions.
 //
-// EXPERIMENTAL: game functions through the experimental SDK (AnyMoto's bindings), Anymaker 0.2.0 / Steam build
-// 26328453 only. First runs are diagnostic: read anymaker_modding.log ("avogear" lines).
+// EXPERIMENTAL: game functions through the experimental SDK (AnyMoto's bindings), Anymaker 0.3.1 / Steam build
+// 27292238 only. First runs are diagnostic: read anymaker_modding.log ("avogear" lines).
 #define NOMINMAX
 #include <windows.h>
 #include "anyapi_services_v1.h"
@@ -57,7 +57,7 @@ template <class T> T& at(void* base, ptrdiff_t offset) { return *reinterpret_cas
 template <class T> T at(const void* base, ptrdiff_t offset) { return *reinterpret_cast<const T*>(static_cast<const uint8_t*>(base) + offset); }
 bool can_read(const void* p, size_t n) { return p && anymaker::readable(p, n); }
 
-// Layouts as AnyMoto's (0.2.0 reference).
+// Layouts as AnyMoto's (0.2.0 reference; every one is unchanged in 0.3.1).
 namespace off {
 constexpr ptrdiff_t server_component_definition = 312;
 constexpr ptrdiff_t server_wheel_tuning = 480 + 8;

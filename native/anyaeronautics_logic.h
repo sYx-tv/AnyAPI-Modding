@@ -217,9 +217,12 @@ inline std::string definitions_json(std::string_view stock_text, const std::vect
     std::string out = "{\n  \"definitions\": [\n";
     for (int i = 0; i < kSizeCount; ++i) {
         const Size& s = kSizes[i];
-        std::vector<std::string> drop = {"id", "name", "description", "data_descriptors", "mateable_port_types"};
+        std::vector<std::string> drop = {"id", "name", "name_short", "description", "data_descriptors", "mateable_port_types"};
         std::vector<std::string> extra = {"\"id\": " + json_string(s.id), "\"name\": " + json_string(s.name),
                                           "\"description\": " + json_string(description_of(s)), "\"data_descriptors\": " + descriptors};
+        // 0.3.1 added "name_short" (vehicle_component_definition.m_name_short); a copied stock one would label the
+        // nozzle as the stock exhaust, so ours replaces it when the stock definition has one.
+        if (stock->get("name_short").kind == 's') extra.push_back("\"name_short\": " + json_string(s.name));
         // Data ports (e_mateable_port_type data = 1, so bit 2), added to whatever the stock part takes.
         const assetjson::Value& mate = stock->get("mateable_port_types");
         extra.push_back("\"mateable_port_types\": " + std::to_string((mate.kind == 'd' ? int64_t(mate.number) : 0) | 2));

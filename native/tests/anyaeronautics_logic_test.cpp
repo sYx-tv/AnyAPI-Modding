@@ -87,6 +87,12 @@ int main() {
 
     assert(definitions_json(R"({"definitions": [{"id": "a", "class": "engine"}]})", {}, &error).empty() && !error.empty());
     assert(definitions_json("not json", {}, &error).empty());
+    assert(json.find("name_short") == std::string::npos);   // a stock file without one (0.2.0) gets none
+    // 0.3.1 stock definitions carry "name_short": ours replaces the stock exhaust's.
+    std::string short_json = definitions_json(R"({"definitions": [{"id": "jet_exhaust_a", "name": "Jet Exhaust", "name_short": "Exhaust", "class": "jet_engine_exhaust"}]})", {}, &error);
+    assert(!short_json.empty() && short_json.find("\"Exhaust\"") == std::string::npos);
+    assetjson::Value short_parsed = assetjson::Parser(short_json).parse();
+    for (int i = 0; i < kSizeCount; ++i) assert(short_parsed.get("definitions").array[size_t(i)].get("name_short").text == kSizes[i].name);
 
     // Meshes: a fake stock header; both nozzles stay inside the stock exhaust's footprint and point straight back.
     std::vector<uint8_t> fake;
