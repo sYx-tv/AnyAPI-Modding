@@ -84,7 +84,9 @@ inline constexpr global_desc g_tyre_data_container{"g_tyre_data_container","53 5
 inline constexpr func_desc server_seat_assign_definition{"() #d091751d315791f1 ()","53 55 48 81 ec 58 02 00 00 48 89 8c 24 30 02 00 00 48 8b 01 48 8b 98 38 01 00 00 48 8d 84 24 38",{"53 48 83 ec 40 48 89 4c 24 20 48 89 54 24 28 48 8d 01 48 8d 12 48 8b 1d 74 00 00 00 48 89 4c 24 38 48 89 c1 ff 13 48 8b 4c 24 38 48 8d 81 70", {160u}, 1},"",0u,-1};
 // () #2e96716ef41de931 () | client: seat assign_definition. Its 11 callers (the client seat and furniture seat
 // creates) share identical code, so the route root matches all of them; they all lead to the same cell.
-inline constexpr func_desc client_seat_assign_definition{"() #2e96716ef41de931 ()","53 55 48 81 ec 58 02 00 00 48 89 8c 24 30 02 00 00 48 8b 01 48 8b 98 b0 00 00 00 48 8d 84 24 38",{"", {}, 0},"",0u,-1};
+// 0.3.1: rebind_mod_bindings.py dropped this route (its root is not unique, so the SDK's cell_of refuses it); the
+// 0.2.0 route still holds: all 11 roots still read the same assign_definition at slot 96. route::cell takes it.
+inline constexpr func_desc client_seat_assign_definition{"() #2e96716ef41de931 ()","53 55 48 81 ec 58 02 00 00 48 89 8c 24 30 02 00 00 48 8b 01 48 8b 98 b0 00 00 00 48 8d 84 24 38",{"53 48 83 ec 50 48 89 4c 24 20 48 89 54 24 28 4c 89 44 24 30 4c 89 4c 24 38 48 8d 01 48 8d 12 4d 8d 00 4d 8d 09 48 8b 1d 2c 00 00 00 48 89 4c 24 48", {96u}, 1},"",0u,-1};
 // vehicle_element_definition.seat.bench_seat g_seat_definition_bench_seat (80 bytes): the stock seat's, seat_pos
 // (0, 5, 0) cells, the same default the Motorcycle Seat had before 0.2.0. Slot 5 of the client assign_definition.
 inline constexpr global_desc g_seat_definition_bench_seat{"g_seat_definition_bench_seat","53 55 48 81 ec 58 02 00 00 48 89 8c 24 30 02 00 00 48 8b 01 48 8b 98 b0 00 00 00 48 8d 84 24 38",13752u};
