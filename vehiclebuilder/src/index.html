@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+<title>Anymaker Vehicle Builder</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="theme-workshop">
+<div id="app">
+  <header id="topbar">
+    <div class="brand"><span class="logo"></span><span>Vehicle Builder</span></div>
+    <div class="group">
+      <button class="tb" data-cmd="new" title="New build (Ctrl+N)"><i class="ic ic-new"></i></button>
+      <button class="tb" data-cmd="open" title="Open a creation (Ctrl+O)"><i class="ic ic-open"></i></button>
+      <button class="tb" data-cmd="save" title="Save to your creations (Ctrl+S)"><i class="ic ic-save"></i></button>
+    </div>
+    <div class="docname"><input id="docName" spellcheck="false" value="my_build" title="Creation name"><span id="dirtyDot" title="Unsaved changes"></span></div>
+    <div class="group">
+      <button class="tb" data-cmd="undo" title="Undo (Ctrl+Z)"><i class="ic ic-undo"></i></button>
+      <button class="tb" data-cmd="redo" title="Redo (Ctrl+Y)"><i class="ic ic-redo"></i></button>
+    </div>
+    <div class="group tools" id="toolButtons">
+      <button class="tool" data-tool="select" title="Select and move (V)"><i class="ic ic-select"></i><span>Select</span></button>
+      <button class="tool" data-tool="place" title="Place parts (B)"><i class="ic ic-place"></i><span>Place</span></button>
+      <button class="tool" data-tool="strut" title="Struts / frame (N)"><i class="ic ic-strut"></i><span>Struts</span></button>
+      <button class="tool" data-tool="plate" title="Plates and windows (P)"><i class="ic ic-plate"></i><span>Plates</span></button>
+      <button class="tool" data-tool="link" title="Pipes, wires, belts and linkages (L)"><i class="ic ic-link"></i><span>Connect</span></button>
+      <button class="tool" data-tool="paint" title="Paint (K)"><i class="ic ic-paint"></i><span>Paint</span></button>
+    </div>
+    <div class="group">
+      <button class="tb toggle" id="mirrorBtn" data-cmd="mirror" title="Mirror mode (M): placing, deleting and painting also happen on the other side"><i class="ic ic-mirror"></i><span>Mirror</span></button>
+      <select id="mirrorAxis" title="Mirror across"><option value="0">Left / right</option><option value="2">Front / back</option><option value="1">Up / down</option></select>
+    </div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button class="tb" data-cmd="layers" title="Show / hide"><i class="ic ic-eye"></i></button>
+      <button class="tb" data-cmd="help" title="Keys and mouse (F1)"><i class="ic ic-help"></i></button>
+      <button class="tb" data-cmd="settings" title="Settings"><i class="ic ic-gear"></i></button>
+    </div>
+  </header>
+  <div id="toolOptions"></div>
+  <div id="body">
+    <aside id="left" class="panel">
+      <div class="panel-head">
+        <div class="search"><i class="ic ic-search"></i><input id="partSearch" placeholder="Search parts  (Ctrl+F)" spellcheck="false"></div>
+        <div class="filters">
+          <select id="sourceFilter" title="Which game or mod the part comes from"></select>
+          <label class="chk" title="Show building pieces (doors, walls, furniture)"><input type="checkbox" id="showBuilding"> Building</label>
+        </div>
+        <div id="catChips" class="chips"></div>
+      </div>
+      <div id="partList" class="list"></div>
+    </aside>
+    <main id="viewWrap">
+      <div id="view"></div>
+      <div id="hint"></div>
+      <div id="boxSel"></div>
+      <div id="viewButtons">
+        <button data-view="front" title="Front (1)">F</button><button data-view="left" title="Side (3)">S</button><button data-view="top" title="Top (7)">T</button><button data-view="iso" title="3/4 view (5)">3D</button><button data-cmd="focus" title="Frame the build (Home) or selection (F)">⌖</button>
+      </div>
+      <div id="statusbar"><span id="stCell"></span><span id="stCounts"></span><span id="stTier"></span><span id="stSize"></span><span id="stMsg"></span></div>
+      <div id="loading"><div class="spinner"></div><div id="loadingText">Loading parts…</div></div>
+    </main>
+    <aside id="right" class="panel">
+      <div class="tabs">
+        <button class="tab active" data-tab="inspect">Part</button>
+        <button class="tab" data-tab="checks">Checks <b id="checkBadge"></b></button>
+        <button class="tab" data-tab="outline">Build</button>
+      </div>
+      <div class="tabpage active" id="tab-inspect"></div>
+      <div class="tabpage" id="tab-checks"></div>
+      <div class="tabpage" id="tab-outline"></div>
+    </aside>
+  </div>
+</div>
+<div id="modalRoot"></div>
+<div id="toasts"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

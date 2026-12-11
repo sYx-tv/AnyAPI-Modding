@@ -1,0 +1,20 @@
+{
+  "name": "anymaker-vehicle-builder",
+  "version": "0.1.0",
+  "description": "Vehicle builder for Anymaker",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tools/selftest.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^39.8.10"
+  },
+  "dependencies": {
+    "three": "^0.180.0"
+  },
+  "type": "module"
+}
