@@ -590,6 +590,7 @@ target_compile_options(AvoGear PRIVATE /W3 /EHsc /utf-8)
 anyapi_version_resource(AvoGear AvoGear)
 add_executable(avo_gear_logic_test tests/avo_gear_logic_test.cpp)
 target_compile_options(avo_gear_logic_test PRIVATE /UNDEBUG /EHsc /utf-8)
+target_include_directories(avo_gear_logic_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME avo_gear_logic COMMAND avo_gear_logic_test)
 
 add_executable(avo_wheels_logic_test tests/avo_wheels_logic_test.cpp)
