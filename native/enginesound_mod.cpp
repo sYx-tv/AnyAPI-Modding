@@ -139,12 +139,12 @@ int32_t extend_at(const uint8_t* base, ptrdiff_t offset) {
 
 // ------------------------------------------------------------------ generated sound (client, main thread)
 namespace audio {
-constexpr uint32_t play_voice_rva = 0x13f310;       // (effect_3d) application.audio.play_voice (s32 group, vec3, vec3, f64)
-constexpr uint32_t append_rva = 0x13fa90;           // effect_3d.append_audio_data (takes the buffer's memory)
-constexpr uint32_t set_position_velocity_rva = 0x13fa70;
-constexpr uint32_t stop_rva = 0x13fa40;
-constexpr uint32_t reset_rva = 0x13f980;            // effect_3d.reset (releases the handle; the same entry as its dtor)
-constexpr uint32_t buffer_reset_rva = 0x41b40;      // binary.buffer.reset (allocates with the game's allocator)
+constexpr uint32_t play_voice_rva = 0x13f4b0;       // (effect_3d) application.audio.play_voice (s32 group, vec3, vec3, f64)
+constexpr uint32_t append_rva = 0x13fc30;           // effect_3d.append_audio_data (takes the buffer's memory)
+constexpr uint32_t set_position_velocity_rva = 0x13fc10;
+constexpr uint32_t stop_rva = 0x13fbe0;
+constexpr uint32_t reset_rva = 0x13fb20;            // effect_3d.reset (releases the handle; the same entry as its dtor)
+constexpr uint32_t buffer_reset_rva = 0x41e50;      // binary.buffer.reset (allocates with the game's allocator)
 constexpr int32_t kGroupVehicle = 4;                // e_audio_group.vehicle: follows the vehicle volume slider
 constexpr double kRange = 160.0;                    // metres
 constexpr double kLead = 0.08;                      // seconds of sound queued ahead
