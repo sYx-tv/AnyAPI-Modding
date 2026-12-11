@@ -234,7 +234,8 @@ constexpr ptrdiff_t vehicle_grids = 16 + 8;          // m_grids -> vector<ref<ve
 constexpr ptrdiff_t grid_components = 40 + 8;
 constexpr ptrdiff_t vehicle_gas_links = 456 + 8;     // m_gas_links (container) -> vector<ref<vehicle_gas_link>>
 constexpr ptrdiff_t link_c0 = 8 + 8 + 8, link_n0 = 8 + 24 + 8, link_c1 = 48 + 8 + 8, link_n1 = 48 + 24 + 8;   // m_p0 / m_p1 node_id
-constexpr ptrdiff_t def_class = 48, def_logic_nodes = 184;
+// vehicle_component_definition.m_class, m_logic_nodes: +16 from 0.3.1 (new m_name_short), 48 and 184 until 0.2.0
+constexpr ptrdiff_t def_class = 64, def_logic_nodes = 200;
 }  // namespace exoff
 struct LogicNodeRaw { anymaker::gc_string_view id; int32_t pos[3]; int32_t dir, type, size; };
 static_assert(sizeof(LogicNodeRaw) == 40, "logic node");
