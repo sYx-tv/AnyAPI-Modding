@@ -76,7 +76,7 @@ constexpr ptrdiff_t component_colors = 136;          // m_colors (array<replicat
 constexpr ptrdiff_t property_modified = 16;          // replication.master.property.m_is_modified (bool)
 constexpr ptrdiff_t property_s32_value = 24;         // property_type_simple<s32>._m_value
 constexpr ptrdiff_t definition_id = 0;               // vehicle_component_definition.m_id (string)
-constexpr ptrdiff_t definition_mesh_static = 224;     // vehicle_component_definition.m_mesh_static (mesh_composite)
+constexpr ptrdiff_t definition_mesh_static = 240;     // vehicle_component_definition.m_mesh_static (mesh_composite; 224 until 0.2.0)
 constexpr ptrdiff_t pump_factor_speed = 480;         // gas_pump_centrifugal.m_factor_speed (replicated, drives the client's sound)
 constexpr ptrdiff_t pump_content_0 = 528;            // m_content_0: compressor inlet
 constexpr ptrdiff_t pump_content_1 = 584;            // m_content_1: compressor outlet
@@ -1524,7 +1524,7 @@ units_t g_units_flow, g_units_frequency, g_units_pressure, g_units_temperature, 
 to_pascals_t g_to_pascals;
 self_fn_t g_string_dtor;
 constexpr int kAddTooltipEntrySlot = 68;             // server_scene.peer.inspection_data.vehicle method table
-enum : int32_t { kLocCondition = 205, kLocTemperature = 214, kLocSpeed = 199, kLocFlow = 209, kLocPressure = 217, kLocBoost = 236, kLocStiffness = 354, kLocSoundEffect = 327 };   // e_localization_string
+enum : int32_t { kLocCondition = 205, kLocTemperature = 214, kLocSpeed = 199, kLocFlow = 209, kLocPressure = 217, kLocBoost = 236, kLocStiffness = 360, kLocSoundEffect = 333 };   // e_localization_string (0.3.1: property_* +6, were 354/327)
 enum : int32_t { kIconCondition = 6, kIconFlow = 16, kIconPressure = 30, kIconSpeed = 33, kIconTemperature = 37 };         // inspection_util.e_tooltip_icon
 enum : int32_t { kColorDefault = 0, kColorMissing = 1 };   // inspection_util.e_tooltip_color (missing: the stock "no air filter" row)
 

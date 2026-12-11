@@ -57,7 +57,7 @@ constexpr ptrdiff_t row_min = 64 + 8, row_max = 80 + 8;
 constexpr ptrdiff_t server_engine_sound = 576;       // replication.master.property_s32
 constexpr ptrdiff_t server_definition = 312;         // server_scene.vehicle_component.m_definition
 constexpr ptrdiff_t server_extend_z = 272 + 24 + 8;  // m_extend_size (master property_vec3_s32 at 0x110): value at +24, z at +8
-constexpr ptrdiff_t pd_elements = 72 + 24;           // property_data._m_properties._m_elements (vector<ref<property_base>>)
+constexpr ptrdiff_t pd_elements = 104 + 24;          // property_data._m_properties (+104; +72 until 0.2.0)._m_elements (vector<ref<property_base>>)
 // server_scene.peer.property_data.property_replication_s32_range (168 bytes)
 constexpr ptrdiff_t srow_name = 32 + 24, srow_value_ptr = 96, srow_min_modified = 104 + 16, srow_min = 104 + 24;
 constexpr ptrdiff_t srow_max_modified = 136 + 16, srow_max = 136 + 24;
@@ -70,7 +70,7 @@ constexpr ptrdiff_t parser_format = 0, parser_mode = 4;   // server_scene.save_d
 }  // namespace off
 constexpr int32_t kParserJson = 0;               // server_scene.save_data.e_parser_format.json (binary = 1)
 constexpr int32_t kParseWrite = 1;               // e_parse_mode.write (read = 0)
-constexpr int32_t kSoundLabel = 327;             // e_localization_string.property_sound_effect (static)
+constexpr int32_t kSoundLabel = 333;             // e_localization_string.property_sound_effect (static; 327 until 0.2.0)
 
 AnyModHostV1 host;
 const AnyGpuDrawV1* gpu;
@@ -151,7 +151,9 @@ constexpr double kLead = 0.08;                      // seconds of sound queued a
 // The voice object keeps the PCM still to play: a byte buffer whose size is at +0x78 and a read cursor in samples
 // at +0x80 (the same as the AnyEngineParts sounds read).
 constexpr int kVoiceBytes = 0x78, kVoiceCursor = 0x80;
-constexpr int32_t kEffectGasVent = 20, kEffectGasValveHiss = 55;   // e_audio_effect.fluid_gas_vent, fluid_valve_gas_hiss
+// e_audio_effect.fluid_gas_vent, fluid_valve_gas_hiss (anymaker_sdk_types.hpp gc_e_audio_effect). Renumbered by the
+// game: 20 and 55 until 0.2.0, 26 and 61 from 0.3.1 (Steam 27292238).
+constexpr int32_t kEffectGasVent = 26, kEffectGasValveHiss = 61;
 }  // namespace audio
 struct GameBuffer { void* data; int32_t size; uint32_t pad; };
 static_assert(sizeof(GameBuffer) == 16, "binary.buffer");
