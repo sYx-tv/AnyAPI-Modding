@@ -58,6 +58,7 @@ inline std::string json_text(const std::string& s) {
 inline std::string definition(const std::string& id, const std::string& name, const std::string& file, const partmodel::Model& m, const std::string& mesh_path) {
     std::string text = "Model test part from AnyModelLab: " + file + " (" + std::to_string(m.triangles()) + " triangles).";
     return std::string("    {\n      \"id\": \"") + json_text(id) + "\",\n      \"name\": \"" + json_text(name) +
+           "\",\n      \"name_short\": \"" + json_text(name) +   // Anymaker 0.3.1 m_name_short
            "\",\n      \"description\": \"" + json_text(text) + "\",\n" + R"(      "class": "compass_sensor",
       "zones": )" + partmodel::zones_json(m) + R"(,
       "interaction_zones": [],

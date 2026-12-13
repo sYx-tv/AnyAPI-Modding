@@ -26,7 +26,7 @@
 // zombie_definition_container._add_definitions (AnyApocalypse's route), so it spawns naturally.
 //
 // EXPERIMENTAL. Hooks the part-definition loader through the experimental SDK (anymodellab_bindings.h): Anymaker
-// 0.2.0 / Steam build 26328453 only.
+// 0.3.1 / Steam build 27292238 only.
 #define NOMINMAX
 #include <windows.h>
 #include "anyapi_services_v1.h"

@@ -18,6 +18,6 @@ the catalog.
 - Zombies: the stock looks are exported to `AnyModelLab\zombies\stock\` on start. An edited
   copy saved as `AnyModelLab\zombies\zombie_c_<anything>.glb` becomes a new zombie kind,
   with its stats in the `.txt` beside it. See [zombie looks](../development/part-models.md#zombie-looks).
-- Experimental: Anymaker 0.2.0 / Steam build 26328453.
+- Experimental: Anymaker 0.3.1 / Steam build 27292238.
 
 How to make models: [Part models from Blender](../development/part-models.md).
