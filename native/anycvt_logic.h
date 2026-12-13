@@ -69,15 +69,15 @@ inline std::string stock_mesh_path(const Size& s) { return std::string("meshes/c
 // ------------------------------------------------------------------------------------------- settings
 // One Properties row: the slot of m_gear_ratios it edits, its range, its default, and the label. The label is a
 // stock e_localization_string id (the row shows that text where the client hook is missing) and the text AnyCVT
-// shows in its place.
+// shows in its place. Anymaker 0.3.1 renumbered e_localization_string (every property_* id +6 from 0.2.0).
 struct Setting { int slot; int32_t min, max, fallback; int32_t label; const char* text; };
 enum : int { kLow, kHigh, kTarget, kResponse, kEngage, kSettingCount };
 constexpr Setting kSettings[kSettingCount] = {
-    {0, 1, 60, 24, 344, "Low ratio"},           // property_gear_ratio_1
-    {1, 1, 60, 1, 345, "High ratio"},           // property_gear_ratio_2
-    {2, 1000, 8000, 6800, 329, "Target RPM"},   // property_max
-    {3, 1, 10, 5, 354, "Response"},             // property_stiffness
-    {4, 400, 5000, 1500, 328, "Engage RPM"},    // property_min
+    {0, 1, 60, 24, 350, "Low ratio"},           // property_gear_ratio_1
+    {1, 1, 60, 1, 351, "High ratio"},           // property_gear_ratio_2
+    {2, 1000, 8000, 6800, 335, "Target RPM"},   // property_max
+    {3, 1, 10, 5, 360, "Response"},             // property_stiffness
+    {4, 400, 5000, 1500, 334, "Engage RPM"},    // property_min
 };
 constexpr int kSelectorSlot = 5, kMarkerSlot = 7, kSlots = 8;
 constexpr int32_t kMarker = 2029;               // in slot 7 once the defaults are written (the stock default there is 1)

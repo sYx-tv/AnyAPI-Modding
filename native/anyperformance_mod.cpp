@@ -9,7 +9,7 @@
 // with what it spent its time on, and a summary (fps, 1% low, hitches, server tick pacing) is logged every 30 s.
 //
 // Slow motion: the client draws the world from server ticks with its own playback clock (inside client.tick:
-// client+0xf28 playback tick, +0xf30 buffer in ticks, +0xfb8 newest server tick). When server ticks stop arriving
+// client+0xf48 playback tick, +0xf50 buffer in ticks, +0xfd8 newest server tick; 0.2.0: 0xf28, 0xf30, 0xfb8). When server ticks stop arriving
 // it slows the world down; when they arrive in a burst it speeds up, up to 4x, to catch up. Every such episode is
 // logged with the worst server tick inside it and what that tick spent its time on (tile streaming, bunkers,
 // loose items, vehicles, physics, network, autosave).
@@ -126,10 +126,12 @@ FrameWindow g_frame_window;              // frame parts of this summary window (
 int g_hitches, g_loading_hitches, g_hitch_logs, g_tiles_window;
 double g_worst_hitch, g_tile_max_window;
 
-// Client playback clock (client.tick). Layout read from the 0.1.25 code of client.tick (unchanged in 0.1.27), which updates it.
+// Client playback clock (client.tick). Layout read from the 0.3.1 code of client.tick, which updates it (0.3.1 moved
+// these client fields by +0x20: m_tick 0xf28 -> 0xf48, m_tick_buffer 0xf30 -> 0xf50, m_scene 0xfb0 -> 0xfd0).
 namespace clock_off {
-constexpr ptrdiff_t play = 0xf28;        // f64: the server tick being shown (fractional)
-constexpr ptrdiff_t buffer = 0xf30;      // f64: how many ticks behind the newest one it aims to show (clamped 1..16)
+constexpr ptrdiff_t play = 0xf48;        // f64: the server tick being shown (fractional)
+constexpr ptrdiff_t buffer = 0xf50;      // f64: how many ticks behind the newest one it aims to show (clamped 1..16)
+constexpr ptrdiff_t end = 0xfe0;         // readable up to here: past client.m_scene.m_version (+0xfd8, the newest server tick)
 }  // namespace clock_off
 SimEpisode g_episode;
 double g_episode_buffer_max;
@@ -913,7 +915,7 @@ double* literal_at(const Literal& l) {
     return anymaker::readable(lit, 8) ? lit : nullptr;
 }
 // Host hold: server_tick (the server thread's loop) skips server.tick while the host's own client is more than 4
-// server versions behind (client scene version at client+0xfb8 against server_scene.m_version), so a host frame hitch
+// server versions behind (client scene version at client+0xfd8 against server_scene.m_version), so a host frame hitch
 // (a spawn building its model, a town's meshes) stops the world for every player. The 4 is an s32 in server_tick's
 // constant table, read by one instruction; the setting raises it. Main thread writes, server thread reads (aligned).
 struct HoldLiteral { uint32_t user, offset; const char* user_bytes; };
@@ -1283,9 +1285,10 @@ using replicate_t = void (*)(const int32_t* peer, void* data, void* object, void
 using autosave_t = void (*)(bool* ret, void* server);
 anymaker::cell_hook h_client_tick, h_scene_tick, h_tick_loading, h_integrate, h_update_tasks, h_server_tick, h_server_tiles;
 // physics.scene.update is native (game.exe), so it has no gcl code of its own to find. Its cell is read from
-// server_scene.tick's constant table: slot 0xc48 (dependency 32), checked against the instruction that loads it.
-constexpr uint32_t kPhysicsSlot = 0xc48, kPhysicsUser = 0x635;
-constexpr const char* kPhysicsUserBytes = "48 8b 1d 0c 06 00 00";   // mov rbx, [rip+0x60c] -> slot 0xc48
+// server_scene.tick's constant table: dependency 33 (0.2.0: 32), checked against the instruction that loads it.
+constexpr uint32_t kSceneTickEnd = 2936;   // server_scene.tick code_end (0.3.1; 0.2.0: 2888)
+constexpr uint32_t kPhysicsSlot = kSceneTickEnd + 33 * 8, kPhysicsUser = 0x66b;   // slot 0xc80 (0.2.0: 0xc48, user 0x635)
+constexpr const char* kPhysicsUserBytes = "48 8b 1d 0e 06 00 00";   // mov rbx, [rip+0x60e] -> slot 0xc80
 using physics_update_t = void (*)(void* physics_scene, const double* dt);
 anymaker::cell_hook h_physics;
 anymaker::cell_hook h_server_loading, h_server_scene, h_dungeons, h_items, h_vehicles, h_entities, h_vehicles_post, h_items_post,
@@ -1384,7 +1387,7 @@ void hk_hover(void* self, void* client, void* scene) {
 void hk_client_tick(void* client, const double* dt, const bool* loading, void* frontend, void* game_settings) {
     double start = now_ms();
     auto* c = static_cast<uint8_t*>(client);
-    bool clock_ok = c && anymaker::readable(c + clock_off::play, 0xfc0 - clock_off::play);
+    bool clock_ok = c && anymaker::readable(c + clock_off::play, clock_off::end - clock_off::play);
     double play_before = clock_ok ? *reinterpret_cast<double*>(c + clock_off::play) : 0;
     double frame_ms = g_frame_start >= 0 ? start - g_frame_start : 0;
     if (!g_stop) {

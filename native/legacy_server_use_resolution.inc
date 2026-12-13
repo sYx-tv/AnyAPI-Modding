@@ -1,3 +1,8 @@
+// 0.3.1 layouts (SDK types.json): server_peer.data.m_scene_data, server_scene.peer.m_authority_actor,
+// server_scene.actor_character.m_inventory. 0.2.0 values were 0x6c8, 0x19f8 and 0x780.
+static constexpr uintptr_t SERVER_PEER_DATA_SCENE_DATA=0x6d8;
+static constexpr uintptr_t SERVER_SCENE_PEER_AUTHORITY_ACTOR=0x1a18;
+static constexpr uintptr_t SERVER_ACTOR_CHARACTER_INVENTORY=0x7a0;
 struct ServerUseResolvedItem {
     uintptr_t server_actor{};
     uintptr_t server_item{};
@@ -26,7 +31,7 @@ static ServerUseResolvedItem resolve_server_use_item(
 
     if(peer_data) {
         if(safe_read_memory(
-            (uintptr_t)peer_data+0x6c8,
+            (uintptr_t)peer_data+SERVER_PEER_DATA_SCENE_DATA,
             &peer_actor_state_rpm,
             sizeof(peer_actor_state_rpm)
         )) {
@@ -34,7 +39,7 @@ static ServerUseResolvedItem resolve_server_use_item(
         }
 
         if(safe_read_native(
-            (uintptr_t)peer_data+0x6c8,
+            (uintptr_t)peer_data+SERVER_PEER_DATA_SCENE_DATA,
             &peer_actor_state_native,
             sizeof(peer_actor_state_native)
         )) {
@@ -49,7 +54,7 @@ static ServerUseResolvedItem resolve_server_use_item(
         InterlockedIncrement64(&g_server_use_peer_state_nonzero);
 
         if(safe_read_memory(
-            peer_actor_state+0x19f8,
+            peer_actor_state+SERVER_SCENE_PEER_AUTHORITY_ACTOR,
             &server_actor_rpm,
             sizeof(server_actor_rpm)
         )) {
@@ -57,7 +62,7 @@ static ServerUseResolvedItem resolve_server_use_item(
         }
 
         if(safe_read_native(
-            peer_actor_state+0x19f8,
+            peer_actor_state+SERVER_SCENE_PEER_AUTHORITY_ACTOR,
             &server_actor_native,
             sizeof(server_actor_native)
         )) {
@@ -143,7 +148,7 @@ static ServerUseResolvedItem resolve_server_use_item(
     if(!inventory_call_ok) return result;
     InterlockedIncrement64(&g_server_use_inventory_getter_ok);
 
-    if(inventory==server_actor+0x780)
+    if(inventory==server_actor+SERVER_ACTOR_CHARACTER_INVENTORY)
         InterlockedIncrement64(&g_server_use_inventory_offset_match);
     p29_capture_inventory(inventory,true);
 

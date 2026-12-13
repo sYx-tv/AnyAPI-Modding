@@ -20,12 +20,12 @@ static unsigned char actor[2048]{},scene[512]{},item1[64]{},item2[64]{},definiti
 static int32_t ids[3]{111,222,-1};static unsigned select_calls;static bool verified=true;
 static std::map<uintptr_t,std::string> strings;
 static bool p34_copy_string(uintptr_t object,char* out,size_t capacity){auto it=strings.find(object);if(it==strings.end()||it->second.size()>=capacity)return false;strcpy_s(out,capacity,it->second.c_str());return true;}
-static void inv(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x5c8;}
-static void bar(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x658;}
-static void count(int32_t* out,void* self){assert(self==actor+0x658);*out=3;}
-static void item(int32_t* out,void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x658);assert(*inventory==uintptr_t(actor)+0x5c8);assert(*index>=-1&&*index<3);*out=*index==-1?-1:ids[*index];}
-static void fake_select(void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x658&&*inventory==uintptr_t(actor)+0x5c8);++select_calls;memcpy(actor+0x658+0x58,index,4);}
-static void lookup(uintptr_t* out,void* inventory,const int32_t* id){assert(inventory==actor+0x5c8);*out=*id==111?uintptr_t(item1):*id==222?uintptr_t(item2):0;}
+static void inv(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x5e0;}
+static void bar(uintptr_t* out,void* self){assert(self==actor);*out=uintptr_t(actor)+0x670;}
+static void count(int32_t* out,void* self){assert(self==actor+0x670);*out=3;}
+static void item(int32_t* out,void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x670);assert(*inventory==uintptr_t(actor)+0x5e0);assert(*index>=-1&&*index<3);*out=*index==-1?-1:ids[*index];}
+static void fake_select(void* self,const uintptr_t* inventory,const int32_t* index){assert(self==actor+0x670&&*inventory==uintptr_t(actor)+0x5e0);++select_calls;memcpy(actor+0x670+0x58,index,4);}
+static void lookup(uintptr_t* out,void* inventory,const int32_t* id){assert(inventory==actor+0x5e0);*out=*id==111?uintptr_t(item1):*id==222?uintptr_t(item2):0;}
 static bool p34_virtual(uintptr_t,uintptr_t slot,uintptr_t& fn){switch(slot){case 0:fn=uintptr_t(inv);break;case 8:fn=uintptr_t(bar);break;case 16:fn=uintptr_t(count);break;case 24:fn=uintptr_t(item);break;case 32:fn=uintptr_t(fake_select);break;default:return false;}return true;}
 template<size_t N>static bool p34_body(uintptr_t,const unsigned char(&)[N]){return verified;}
 #include "../anyapi_equipment.inc"

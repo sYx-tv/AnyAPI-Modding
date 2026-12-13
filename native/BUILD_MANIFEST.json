@@ -1,12 +1,12 @@
 {
-  "revision": 49,
+  "revision": 50,
   "date": "2026-10-25",
-  "game_version": "0.2.0",
-  "steam_build_id": 26328453,
+  "game_version": "0.3.1",
+  "steam_build_id": 27292238,
   "architecture": "Windows x64",
   "game_identity_sha256": {
-    "game.exe": "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb",
-    "bin/game.gcl": "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+    "game.exe": "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74",
+    "bin/game.gcl": "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"
   },
   "tests_passed": 67,
   "mods": [
@@ -35,7 +35,7 @@
   "graphics_version": "0.33.0",
   "helpers_sha256": "134d0aed2d8b8ff360f22654f2292398b7b9f507a745bc00939204db63b2313c",
   "graphics_settings_acceptance": "USER_CONFIRMED_NATIVE_GRAPHICS_MENU",
-  "api_version": "0.42.1",
+  "api_version": "0.43.0",
   "status": "CANDIDATE: laptop build, ctest and in-game acceptance pending",
   "new_services": [
     "anyapi.scene_controls v1/v2",

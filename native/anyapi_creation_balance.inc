@@ -54,7 +54,7 @@ static bool capture_inner(void* item,void* camera,void* scene,void* client=nullp
  // The native Properties tick clears both IDs to zero and populates them only
  // for component hovers. Bare bodies/edges must use the first native hover,
  // matching get_hovered_interactible; never search through occluding objects.
- if(id<=0){int32_t type{};NativeVector hovered{};if(!safe_read_memory(uintptr_t(scene)+10704+8,&hovered,sizeof(hovered))||hovered.size!=272||hovered.count<1||hovered.count>64||hovered.capacity<hovered.count||hovered.capacity>4096||hovered.offset<0||hovered.offset>=hovered.capacity||!hovered.buffer)return fail(2);
+ if(id<=0){int32_t type{};NativeVector hovered{};if(!safe_read_memory(uintptr_t(scene)+SCENE_HOVERED_INTERACTIBLES,&hovered,sizeof(hovered))||hovered.size!=272||hovered.count<1||hovered.count>64||hovered.capacity<hovered.count||hovered.capacity>4096||hovered.offset<0||hovered.offset>=hovered.capacity||!hovered.buffer)return fail(2);
   auto interaction=hovered.buffer+uintptr_t(hovered.offset)*272;
   if(!safe_read_memory(interaction,&type,4)||(type!=1&&type!=2)||!safe_read_memory(interaction+8,&id,4)||id<=0)return fail(3);}
  auto container=uintptr_t(scene)+0xa0;
@@ -63,7 +63,7 @@ static bool capture_inner(void* item,void* camera,void* scene,void* client=nullp
  if(!vehicle)return fail(5);int32_t observed_id=-1;
  if(!safe_read_memory(vehicle+8,&observed_id,4)||observed_id!=id)return fail(6);
  AnyCreationBalanceSnapshotV1 sample;sample.vehicle_id=id;sample.context=context;sample.sampled_tick=GetTickCount64();
- bool local=false;if(client)safe_read_memory(uintptr_t(client)+3844,&local,1);
+ bool local=false;if(client)safe_read_memory(uintptr_t(client)+CLIENT_IS_LOCAL_PEER,&local,1);
  auto ids=assembly_ids(id,local);if(ids.empty())return fail(7);
  struct Body {int32_t id;double transform[12];AnyBalancePointV1 centre,bounds[2];double mass{};};
  std::vector<Body> bodies;bodies.reserve(ids.size());
@@ -151,7 +151,7 @@ static void tick_inner(void* scene,void* actor){uintptr_t local{};
  AnyEquipmentSnapshotV1 snapshot;uintptr_t selected{};int32_t selected_id=-1;
  if(ready&&!faulted&&equipment_runtime::api.copy(&snapshot))for(unsigned i=0;i<snapshot.count;++i){auto& s=snapshot.slots[i];
   if(s.slot_index==snapshot.selected_slot&&!strcmp(s.definition_id,"vehicle_editor_properties")&&s.item_id>0){
-   ((equipment_runtime::Lookup)equipment_runtime::lookup)(&selected,(void*)(uintptr_t(actor)+0x5c8),&s.item_id);selected_id=s.item_id;break;
+   ((equipment_runtime::Lookup)equipment_runtime::lookup)(&selected,(void*)(uintptr_t(actor)+ACTOR_INVENTORY),&s.item_id);selected_id=s.item_id;break;
   }}
  if(selected&&!bind(selected))selected=0;
  if(allowed_item!=selected||allowed_scene!=uintptr_t(scene)){store.clear();++context;last_vehicle=0;}
@@ -160,8 +160,8 @@ static void tick_inner(void* scene,void* actor){uintptr_t local{};
 static void tick(void* scene,void* actor){__try{tick_inner(scene,actor);}__except(EXCEPTION_EXECUTE_HANDLER){if(!faulted.exchange(true))log_line(ANY_LOG_WARN,"framework","BALANCE faulted=1 in=tick");allowed_item=0;store.clear();}}
 static bool prepare(){auto hits=scan_exact(HOVER_OVERLAY,sizeof(HOVER_OVERLAY)),mass=scan_exact(MASS_OWNER,sizeof(MASS_OWNER));
  // Only the dependency slots are read here. In 0.1.25 the microcontroller tool's overlay was a byte-identical
- // twin; 0.1.27 changed the Properties tool so HOVER_OVERLAY is unique again, but several hits that agree on both
- // slots stay accepted in case a later build brings the twin back.
+ // twin; 0.1.27 changed the Properties tool so HOVER_OVERLAY was unique again; 0.3.1 brought the twin back (same
+ // code and dependencies). Several hits are accepted only when they agree on both slots.
  if(hits.empty())return false;uintptr_t slots[2]{};
  for(size_t i=0;i<hits.size();++i){uintptr_t v{},t{};
   if(!safe_read_memory(hits[i]+HOVER_OVERLAY_END,&v,8)||v%8||v>0x10000||!safe_read_memory(hits[i]+HOVER_OVERLAY_END+9*8,&t,8)||t%8||t>0x10000)return false;

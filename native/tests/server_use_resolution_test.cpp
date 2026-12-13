@@ -56,12 +56,12 @@ static void pointer_at(unsigned char* b,size_t off,uintptr_t value) {std::memcpy
 int main() {
     unsigned char server[512]{},peer[2048]{},state[8192]{},actor[4096]{},decoy[256]{},ref[128]{},item[256]{},scene[1024]{};
     register_region(server);register_region(peer);register_region(state);register_region(actor);register_region(decoy);register_region(ref);register_region(item);register_region(scene);
-    actor_ptr=(uintptr_t)actor;inventory_ptr=actor_ptr+0x780;ref_ptr=(uintptr_t)ref;scene_ptr=(uintptr_t)scene;
+    actor_ptr=(uintptr_t)actor;inventory_ptr=actor_ptr+SERVER_ACTOR_CHARACTER_INVENTORY;ref_ptr=(uintptr_t)ref;scene_ptr=(uintptr_t)scene;
     int32_t id=42,bad_id=100;std::memcpy(actor+0x40,&id,4);std::memcpy(decoy+0x40,&bad_id,4);
-    pointer_at(peer,0x6c8,(uintptr_t)state);pointer_at(state,0x19f8,actor_ptr);pointer_at(state,0x19d8,(uintptr_t)decoy);
+    pointer_at(peer,SERVER_PEER_DATA_SCENE_DATA,(uintptr_t)state);pointer_at(state,SERVER_SCENE_PEER_AUTHORITY_ACTOR,actor_ptr);pointer_at(state,0x1a10,(uintptr_t)decoy);
     pointer_at(server,0xA0,scene_ptr);pointer_at(ref,0x20,(uintptr_t)item);pointer_at(item,0x90,1);
     auto first=resolve_server_use_item(server,peer,42,7);assert(first.resolved && first.server_actor==actor_ptr && first.server_item==(uintptr_t)item);assert(fallback_calls==0 && g_server_use_inventory_offset_match==1);
-    pointer_at(state,0x19f8,(uintptr_t)decoy);auto second=resolve_server_use_item(server,peer,42,7);assert(second.resolved && fallback_calls==1);
+    pointer_at(state,SERVER_SCENE_PEER_AUTHORITY_ACTOR,(uintptr_t)decoy);auto second=resolve_server_use_item(server,peer,42,7);assert(second.resolved && fallback_calls==1);
     allow_fallback=false;int previous_calls=inventory_calls;auto third=resolve_server_use_item(server,peer,42,7);assert(!third.resolved && inventory_calls==previous_calls);
     std::cout<<"PASS: current peer offset resolves; wrong readable actor falls back; rejected ID never reaches inventory getter\n";
 }

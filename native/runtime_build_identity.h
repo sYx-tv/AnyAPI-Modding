@@ -1,5 +1,5 @@
 #pragma once
-// Anymaker 0.2.0, Steam 26328453. Exact patterns and dependencies refreshed;
+// Anymaker 0.3.1, Steam 27292238. Exact patterns and dependencies refreshed;
 // gameplay acceptance remains a separate validation step.
-#define P27_EXPECTED_EXE_SHA256 "e0a900e00e56409dc73a63e65927660af517ab2068d467f0f4bcd285e66282bb"
-#define P27_EXPECTED_GCL_SHA256 "bbf8f28a93817c688d128577d9866dc719ec2471df12c56b8b8ae04659300a90"
+#define P27_EXPECTED_EXE_SHA256 "ac22a42262e77c094b863ebb56ea199506e64e6fb6528baeefb62d5e464f8f74"
+#define P27_EXPECTED_GCL_SHA256 "bf00081efeb3f4d99f148cc040ef8c56d31b9f50d1820cc1a8bca5acf09f67d8"

@@ -11,9 +11,13 @@ static void p272_record_route(size_t i,void* server,void* peer,void* event) {
     unsigned char type_header[8]{};
     if(!safe_read_memory((uintptr_t)event,type_header,sizeof(type_header)))InterlockedIncrement64(&g_p272_route_short[i]);
 }
+// Routes whose event the game removed (hotbar_set_selected_slot: gone since 0.2.0). Their bodies are kept only
+// for the table layout and are never scanned: game_update_audit.py prefix-matches that stale body to
+// creature_animator.quadruped.get_bone_transforms_walk_run and would "refresh" it into a wrong hook.
+static bool p272_route_removed(const P272Route& r){return std::strcmp(r.name,"hotbar_set_selected_slot")==0;}
 static void p272_retry_routes() {
     P272PatternIndex index;
-    for(size_t i=0;i<std::size(g_p272_routes);++i){auto& r=g_p272_routes[i];if(!g_p272_originals[i]){r.candidate=0;r.matches=0;if(!r.dep_offset)index.add({r.body,r.size,i});}}
+    for(size_t i=0;i<std::size(g_p272_routes);++i){auto& r=g_p272_routes[i];if(!g_p272_originals[i]){r.candidate=0;r.matches=0;if(!r.dep_offset && !p272_route_removed(r))index.add({r.body,r.size,i});}}
     // Factory owner is indexed in this same pass; no 139 repeated memory scans.
     if(!g_p272_factory_owner)index.add({P272_FACTORY_OWNER,sizeof(P272_FACTORY_OWNER),std::size(g_p272_routes)});
     if(!g_p272_dispatch_owner)index.add({P272_DISPATCH_OWNER,sizeof(P272_DISPATCH_OWNER),std::size(g_p272_routes)+1});

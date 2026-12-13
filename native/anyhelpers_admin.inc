@@ -1,7 +1,8 @@
 // Host admin actions (heal, teleport, time of day, weather, clear zombies and creatures), through the experimental SDK.
 // Only the host runs server_scene, so every action is queued here and carried out at the start of the next server
 // tick, on the server thread. The panel only reads the copied player list and posts commands.
-// Not reviewed as AnyAPI services: offsets are from the 0.1.27 reference (types.json, unchanged since 0.1.25) and stay off on another build.
+// Not reviewed as AnyAPI services: offsets are from the 0.1.27 reference (types.json, unchanged since 0.1.25), rechecked for 0.3.1
+// (only server_scene.peer moved), and stay off on another build.
 #include "anymaker_sdk_runtime.hpp"
 #include "route_cell.h"
 #include "anyhelpers_bindings.h"
@@ -15,7 +16,7 @@ constexpr size_t kTick=0x40,kPeers=0xa8,kActors=0x250,kTimeOfDay=0xb10,kTodOverr
 constexpr size_t kWorldSeed=0x48+0x18;                       // server_scene.m_world_seed (master property_s32) value
 constexpr size_t kActorElements=0x18;                        // server_scene.actor.container _m_elements: vector<ref<actor>>
 constexpr size_t kActorId=0x40,kActorTransform=0xb8,kActorPeerAuthority=0x1b0;  // server_scene.actor
-constexpr size_t kPeerData=0x19f0,kPeerActor=0x19f8,kPeerPosition=0x1a18;       // server_scene.peer
+constexpr size_t kPeerData=0x1a10,kPeerActor=0x1a18,kPeerPosition=0x1a38;       // server_scene.peer (0.3.1: +0x20; 0.2.0 0x19f0/0x19f8/0x1a18)
 constexpr int kSlotIsCharacter=54,kSlotIsCreature=55,kSlotIsZombie=56;   // server_scene.actor method table (get_is_*)
 constexpr int kMaxPeers=64;
 struct Vec3 {double x,y,z;};

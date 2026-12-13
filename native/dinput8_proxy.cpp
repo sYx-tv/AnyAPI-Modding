@@ -905,7 +905,7 @@ static void dispatch_server_use(const ServerUseRecord& rec) {
 // Findings used here:
 //   client_scene.actor.get_transform copies mat34 from actor + 0x188.
 //   mat34 translation is at +0x48, so base actor world position is actor + 0x1D0.
-//   actor_character orientation vec2 is at actor + 0x8E8.
+//   actor_character orientation vec2 (_m_authority_orientation) is at actor + 0x900 (0.2.0: 0x8E8).
 //   active/handheld item getters return client item_world* through hidden output.
 // -----------------------------------------------------------------------------
 
@@ -1179,7 +1179,7 @@ static void capture_player_state(void* actor,void* client_scene) {
     }
 
     bool orientation_ok=safe_read_memory(
-        (uintptr_t)actor+0x8E8,state.orientation,sizeof(state.orientation)
+        (uintptr_t)actor+0x900,state.orientation,sizeof(state.orientation)
     ) && std::isfinite(state.orientation[0]) && std::isfinite(state.orientation[1]);
     if(orientation_ok) {
         state.valid_fields|=ANY_PLAYER_VALID_ORIENTATION;

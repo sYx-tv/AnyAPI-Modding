@@ -1,7 +1,7 @@
 #pragma once
 // Read-only walks over the client vehicle graph, shared by AnyMirror and AnyLights.
 // Offsets come from the experimental SDK reference layouts (metadata, Anymaker 0.1.27 / Steam build
-// 26113663). Call these only on the game's main thread with pointers the game handed you this tick.
+// 26113663; client_scene.m_overlay_ui and vehicle_component_definition rechecked for 0.3.1 / 27292238). Call these only on the game's main thread with pointers the game handed you this tick.
 #include "anymaker_sdk_runtime.hpp"
 #include <cstdint>
 #include <cstring>
@@ -13,7 +13,7 @@ template <class T> inline void wr(uint8_t* p, ptrdiff_t o, T v) { std::memcpy(p 
 namespace off {
 // client_scene
 constexpr ptrdiff_t scene_vehicles = 160 + 8;        // m_vehicles (container) -> _m_elements vector<ref<vehicle>>
-constexpr ptrdiff_t scene_overlay_ui = 10120;        // m_overlay_ui (embedded)
+constexpr ptrdiff_t scene_overlay_ui = 10224;        // m_overlay_ui (embedded; 10120 until 0.2.0)
 // client_scene.vehicle
 constexpr ptrdiff_t vehicle_id = 8;                  // s32
 constexpr ptrdiff_t vehicle_grids = 16 + 8;          // m_grids -> vector<ref<vehicle_grid>>
@@ -41,8 +41,10 @@ constexpr ptrdiff_t component_id = 8;                // s32
 constexpr ptrdiff_t component_definition = 176;      // ptr<const vehicle_component_definition>
 constexpr ptrdiff_t component_parent_vehicle = 200;  // ptr<client_scene.vehicle>
 // vehicle_component_definition
-constexpr ptrdiff_t def_id = 0, def_display_name = 16, def_class = 48, def_category = 440;
-constexpr ptrdiff_t def_alternator_wattage = 808, def_motor_wattage = 1432;
+// Anymaker 0.3.1: every field after m_display_name moved +16 (class 48 -> 64, category 440 -> 456). The two wattages
+// were 832 and 1456 in 0.2.0 already (808 and 1432 were older layouts); nothing reads them.
+constexpr ptrdiff_t def_id = 0, def_display_name = 16, def_class = 64, def_category = 456;
+constexpr ptrdiff_t def_alternator_wattage = 848, def_motor_wattage = 1472;
 }  // namespace off
 
 struct Vec3i { int32_t x, y, z; };
