@@ -7,6 +7,7 @@
 - [Build from source](development/building.md)
 - [Create a DLL mod](development/first-mod.md)
 - [Tutorial: a complete mod](development/mod-tutorial.md)
+- [Part models from Blender](development/part-models.md) (artist guide and baking models into a mod)
 - [SDK headers and examples](../sdk/README.md)
 
 ## Mod guides
@@ -15,7 +16,7 @@
 [AnyStorage](mods/storage.md) · [AnyMap](mods/map.md) ([rendering](mods/map-rendering.md)) ·
 [AnyGraphics](mods/graphics.md) · [AnyClock](mods/clock.md) ·
 [AnyQuickWheel](mods/quick-wheel.md) · [AnyBalance](mods/balance.md) · [EngineSound](mods/engine-sound.md) · [AnyMirror](mods/mirror.md) · [GpsPart](mods/gps.md) · [AnyLaser](mods/laser.md) · [ThirdPerson](mods/third-person.md) · [MCCode](mods/mccode.md) · [CustomGame](mods/custom-game.md) · [AnyVehicleOverhaul](mods/vehicle-overhaul.md) ([AnyMoto](mods/moto.md), [turbos](mods/turbo.md), [rotary](mods/rotary.md), [dyno](mods/dyno.md)) ·
-Prototypes: [AnyLights](mods/lights.md) · [AnyCombat](mods/combat.md) · [AnyBattery](mods/battery.md)
+Prototypes: [AnyModelLab](mods/model-lab.md) · [AnyLights](mods/lights.md) · [AnyCombat](mods/combat.md) · [AnyBattery](mods/battery.md)
 
 ## Developer reference
 
