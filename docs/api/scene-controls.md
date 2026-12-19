@@ -110,7 +110,7 @@ policy. Providers and hook code stay loaded for the process lifetime.
 
 ## Reviewed native contracts
 
-The candidate targets Anymaker 0.2.0, Steam build 26328453, and the framework's
+The candidate targets Anymaker 0.3.1, Steam build 27292238, and the framework's
 exact executable/GCL hash guard. The SDK reference identifies:
 
 - `renderer`: FXAA through fog-blur flags at `0x638`–`0x63c`, bloom threshold

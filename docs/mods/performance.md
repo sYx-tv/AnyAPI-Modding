@@ -1,8 +1,8 @@
 # AnyPerformance
 
 > AnyPerformance hooks game functions directly through the [experimental SDK](../../sdk/experimental/README.md),
-> so it only activates on Anymaker 0.2.0 / Steam build 26328453 and turns itself off on any other build.
-> It is a prototype: built from source, not in the catalog yet. It is a standalone mod, not part of a bundle.
+> so it only activates on Anymaker 0.3.1 / Steam build 27292238 and turns itself off on any other build.
+> Stable version 1.0.1, in the catalog. It is a standalone mod, not part of a bundle.
 
 AnyPerformance finds out where hitches come from and smooths out the ones it can.
 

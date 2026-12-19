@@ -1,6 +1,6 @@
 # Scene antialiasing integration
 
-Target: Anymaker 0.2.0 / Steam build 26328453. Version 0.28.0 includes SMAA 1x and Enhanced SMAA. Live logs confirm
+Target: Anymaker 0.3.1 / Steam build 27292238. Version 0.28.0 includes SMAA 1x and Enhanced SMAA. Live logs confirm
 Enhanced SMAA Ultra at 2560 × 1440; residual aliasing remains.
 
 ## Placement

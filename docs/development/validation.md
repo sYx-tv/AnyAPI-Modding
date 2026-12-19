@@ -1,32 +1,26 @@
 # Compatibility and validation
 
-All current packages target Windows x64, Anymaker **0.2.0** / Steam build
-**26328453**. [`BUILD_MANIFEST.json`](../../native/BUILD_MANIFEST.json) records the
+All current packages target Windows x64, Anymaker **0.3.1** / Steam build
+**27292238**. [`BUILD_MANIFEST.json`](../../native/BUILD_MANIFEST.json) records the
 exact `game.exe` and `bin/game.gcl` hashes. The loader refuses to enable native
 hooks on any other build.
 
 ## Stable release
 
-The stable catalog ([`catalog.json`](../../catalog.json)) provides:
+The stable catalog ([`catalog.json`](../../catalog.json)) currently ships AnyAPI 0.43.0
+for Anymaker 0.3.1, published as v0.43.0 ([release record](../releases/release-0.43.0/release.json)) with
+every catalog mod rebuilt for that game build. The [mod library](../mods/overview.md) lists each
+mod's version. The 0.3.1 port was published before an in-game check; each release's notes say
+what the author confirmed in game and what is still pending.
 
-| Package | Version | Released in | Automated checks at release |
-| --- | --- | --- | --- |
-| AnyAPI | 0.32.0 | [0.32.0 notes](../releases/release-0.32.0.md) | 47 |
-| AnyMap, AnyGraphics | 0.27.2, 0.29.3 | [2026-10-08 SDK and mod update](../releases/sdk-and-mods-2026-10-08.md) | 48 |
-| AnyQuickWheel | 1.1.0 | [0.31.0 notes](../releases/release-0.31.0.md) | 47 |
-| AnyClock | 1.0.0 | [0.30.0 notes](../releases/release-0.30.0.md) | 42 |
-| AnyHelpers, AnyInventory, AnyStorage | 0.27.0 | [0.27.0 notes](../releases/release-0.27.0.md) | 32 |
+Open across the stable release:
 
-Each release's notes say what the author confirmed in game and what is still
-pending. The headline items still open across the stable release:
-
-- **Visual retest of 0.32.0 lighting** in a native world (published at the
-  author's request before the retest).
-- **AnyGraphics 0.29.3 retry fix** passed fixtures only; no new live visual check.
+- **In-game check of the 0.3.1 port** for every mod.
+- **Co-op** for AnyCareer joiner trading and for mods marked single player / host.
 - **Controlled FPS measurements** for graphics, lighting and map rendering. No
   release claims a measured frame-rate cost or saving.
-- **HUD control hints** (`hud.hints.<mod>`) did not appear in the author's live
-  test and stay experimental.
+
+The sections below are the history of earlier releases.
 
 ## AnyAPI 0.34.0 and AnyBalance 1.1.0
 
