@@ -1,7 +1,7 @@
 # Scene lighting
 
 AnyAPI and AnyGraphics (0.29.0, overhauled in 0.30.0) add HDR fog, sun shafts and local-light scattering
-for Anymaker 0.2.0 / Steam build 26328453.
+for Anymaker 0.3.1 / Steam build 27292238.
 
 ## Render integration
 

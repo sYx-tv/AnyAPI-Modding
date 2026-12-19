@@ -1,8 +1,8 @@
 # Dyno
 
 > Part of AnyEngineParts, inside the [AnyVehicleOverhaul](vehicle-overhaul.md) download. It hooks game functions directly through the
-> [experimental SDK](../../sdk/experimental/README.md), so it only activates on Anymaker 0.2.0 / Steam build
-> 26328453. **Single player / host only** for now.
+> [experimental SDK](../../sdk/experimental/README.md), so it only activates on Anymaker 0.3.1 / Steam build
+> 27292238. **Single player / host only** for now.
 
 The **Dyno** is a small sensor part that records your engine's power and torque and draws the curves on screen. Put it
 anywhere on a vehicle; an orange bar chart on its top tells it apart from the Compass and GPS Sensors.

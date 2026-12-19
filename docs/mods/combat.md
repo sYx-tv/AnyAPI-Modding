@@ -1,8 +1,8 @@
 # AnyCombat
 
 > AnyCombat hooks game functions directly through the [experimental SDK](../../sdk/experimental/README.md),
-> so it only activates on Anymaker 0.2.0 / Steam build 26328453 and turns itself off on any other build.
-> It is a prototype: built from source, not in the catalog yet.
+> so it only activates on Anymaker 0.3.1 / Steam build 27292238 and turns itself off on any other build.
+> Stable version 0.1.4, in the catalog.
 
 AnyCombat adds hit feedback to fights: a hit marker around the crosshair and floating damage numbers.
 

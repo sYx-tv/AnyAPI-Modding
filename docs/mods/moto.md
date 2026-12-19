@@ -1,7 +1,7 @@
 # AnyMoto
 
 > AnyMoto hooks game functions directly through the [experimental SDK](../../sdk/experimental/README.md),
-> so it only activates on Anymaker 0.2.0 / Steam build 26328453 and turns itself off on any other build.
+> so it only activates on Anymaker 0.3.1 / Steam build 27292238 and turns itself off on any other build.
 > AnyMoto ships inside the [AnyVehicleOverhaul](vehicle-overhaul.md) download (it was a separate `AnyMoto.dll` up to
 > 0.0.4). Its mod id (`anymoto`), part ids (`moto_*`) and data folder are unchanged, so bikes you built still load.
 

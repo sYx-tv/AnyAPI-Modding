@@ -1,7 +1,7 @@
 # GpsPart
 
 > GpsPart hooks game functions directly through the [experimental SDK](../../sdk/experimental/README.md),
-> so it only activates on Anymaker 0.2.0 / Steam build 26328453 and turns itself off on any other build.
+> so it only activates on Anymaker 0.3.1 / Steam build 27292238 and turns itself off on any other build.
 > GpsPart ships inside the [AnyVehicleOverhaul](vehicle-overhaul.md) download; install that from the manager. **Single player only** for now.
 
 GpsPart adds a new part, the **GPS Sensor**. It looks like the stock Compass Sensor (same mesh, size and data

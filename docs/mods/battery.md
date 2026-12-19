@@ -1,8 +1,8 @@
 # AnyBattery
 
 > AnyBattery hooks game functions directly through the [experimental SDK](../../sdk/experimental/README.md),
-> so it only activates on Anymaker 0.2.0 / Steam build 26328453 and turns itself off on any other build.
-> 0.0.1 is a test build: nothing below has been tried in game yet.
+> so it only activates on Anymaker 0.3.1 / Steam build 27292238 and turns itself off on any other build.
+> Stable version 0.0.3, in the catalog.
 
 AnyBattery adds one part, the **Battery Pack**: a battery you place and stretch to size the way you place a liquid
 tank. It is placed **empty**. Charge it from an alternator or a solar panel on the same electric network, and it
